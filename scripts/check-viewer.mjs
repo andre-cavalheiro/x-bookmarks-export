@@ -14,7 +14,7 @@ import { makeExport } from '../test-helpers/synthetic-export.js';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const VIEWER_DIR = fileURLToPath(new URL('../viewer/', import.meta.url));
-const OWN_FILES = ['index.html', 'styles.css', 'logic.js', 'example-data.js', 'app.js'];
+const OWN_FILES = ['index.html', 'styles.css', 'logic.js', 'store.js', 'example-data.js', 'app.js'];
 const CHECK_TIMEOUT_MS = 30000;
 const ACTION_TIMEOUT_MS = 10000; // one click, fill or wait; a control that is missing makes a check fail after this, not after Playwright's 30 s
 const logic = loadLogic(); // the checks work out what the page should show with logic.js, in Node, not by reading the page back
@@ -538,7 +538,7 @@ async function loadBig(page, files) {
 // ---- filter checks ------------------------------------------------------------------------------------------------
 
 check('the source never puts markup on the page (no innerHTML, outerHTML, insertAdjacentHTML or document.write)', async () => {
-	for (const name of ['app.js', 'logic.js']) {
+	for (const name of ['app.js', 'logic.js', 'store.js']) {
 		const found = readFileSync(join(VIEWER_DIR, name), 'utf8').match(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/g);
 		assert(found === null, `${name} uses ${found?.join(', ')}`);
 	}
@@ -1515,6 +1515,483 @@ check('opening another file resets sort, grouping and collapsed groups', async (
 	assertShape(await listShape(page), expectedBatch(groups), 'a new file grouped by folder');
 	assert((await page.locator('#list h2 > button[aria-expanded="false"]').count()) === 0, 'a group of the new file starts collapsed');
 });
+
+// ---- keeping the file in the browser --------------------------------------------------------------------------------
+// IndexedDB lasts across reloads inside one Playwright context, and every check gets a fresh context, so each check
+// starts with nothing stored.
+
+const KEEP_LABEL = 'Keep this file in this browser for next time';
+const SAVED_STATUS = 'Saved in this browser.';
+const SAVED_LINE = 'A file is saved in this browser.';
+const summaryOf = (data) => {
+	const bookmarks = data.items.length;
+	const folders = data.folders.length;
+	return `${number(bookmarks)} ${bookmarks === 1 ? 'bookmark' : 'bookmarks'} · ${folders} ${folders === 1 ? 'folder' : 'folders'} · exported ${logic.formatUtcDate(data.meta.exportedAt)}`;
+};
+const BIG_SUMMARY = summaryOf(BIG_DATA);
+const SMALL_SUMMARY = summaryOf(SMALL_DATA);
+
+// What the keep control shows right now.
+const keepUi = (page) =>
+	page.evaluate(() => {
+		const status = document.getElementById('keep-status');
+		return {
+			control: document.getElementById('keep').checkVisibility(),
+			checked: document.getElementById('keep-file').checked,
+			status: status.checkVisibility() ? status.textContent.trim() : '',
+			forget: document.getElementById('forget-file').checkVisibility(),
+		};
+	});
+
+async function assertKeepUi(page, expected, what) {
+	const ui = await keepUi(page);
+	for (const [key, value] of Object.entries(expected)) assert(ui[key] === value, `${what}: the keep control shows ${JSON.stringify(ui)}, expected ${key} ${JSON.stringify(value)}`);
+}
+
+// Ticks the box and waits until "Saved in this browser." shows.
+async function keepIt(page) {
+	await page.click('#keep-file');
+	await page.waitForFunction((saved) => document.getElementById('keep-status').textContent.trim() === saved, SAVED_STATUS);
+}
+
+// The text stored in the browser, read straight from IndexedDB (null when there is none), so a check does not depend on the
+// page's own code for what it asserts about it.
+const storedText = (page) =>
+	page.evaluate(
+		() =>
+			new Promise((resolve) => {
+				const open = indexedDB.open('x-bookmarks-viewer');
+				open.onupgradeneeded = () => open.transaction.abort(); // there is no such database yet: do not create it
+				open.onerror = () => resolve(null);
+				open.onsuccess = () => {
+					const db = open.result;
+					if (!db.objectStoreNames.contains('files')) {
+						db.close();
+						resolve(null);
+						return;
+					}
+					const get = db.transaction('files').objectStore('files').get('last-export');
+					get.onsuccess = () => {
+						db.close();
+						resolve(get.result ?? null);
+					};
+					get.onerror = () => {
+						db.close();
+						resolve(null);
+					};
+				};
+			}),
+	);
+
+async function waitForStored(page, expected, what) {
+	const deadline = Date.now() + 5000;
+	for (;;) {
+		const now = await storedText(page);
+		if (now === expected) return;
+		if (Date.now() > deadline) throw new Error(`${what}: the stored text is ${now === null ? 'empty' : `${now.length} characters`}, expected ${expected === null ? 'nothing' : `${expected.length} characters`}`);
+		await page.waitForTimeout(50);
+	}
+}
+
+// Puts `value` where the viewer keeps its file, as an older visit or another version might have left it.
+const seedStored = (page, value) =>
+	page.evaluate(
+		(stored) =>
+			new Promise((resolve, reject) => {
+				const open = indexedDB.open('x-bookmarks-viewer', 1);
+				open.onupgradeneeded = () => open.result.createObjectStore('files');
+				open.onerror = () => reject(open.error);
+				open.onsuccess = () => {
+					const db = open.result;
+					const transaction = db.transaction('files', 'readwrite');
+					transaction.objectStore('files').put(stored, 'last-export');
+					transaction.oncomplete = () => {
+						db.close();
+						resolve();
+					};
+					transaction.onerror = () => reject(transaction.error);
+				};
+			}),
+		value,
+	);
+
+// After a reload: lets the startup restore run its course, so "nothing was restored" can be asserted.
+async function settleRestore(page) {
+	await page.evaluate(() => BookmarkStore.load());
+	await page.waitForTimeout(250);
+}
+
+// Slows the store's calls from the next page load on, by wrapping BookmarkStore as store.js assigns it.
+const slowStore = (page, { load = 0, save = 0 }) =>
+	page.addInitScript(
+		(delays) => {
+			let real;
+			const later = (fn, ms) => (...args) => new Promise((resolve) => setTimeout(resolve, ms)).then(() => fn(...args));
+			Object.defineProperty(globalThis, 'BookmarkStore', {
+				configurable: true,
+				get: () => real,
+				set: (value) => {
+					real = { ...value, load: later(value.load, delays.load), save: later(value.save, delays.save) };
+				},
+			});
+		},
+		{ load, save },
+	);
+
+// Makes IndexedDB fail in one way, on the next page load.
+const breakIndexedDb = (page, mode) =>
+	page.addInitScript((how) => {
+		const answers = (handler) => () => {
+			const request = {};
+			setTimeout(() => request[handler]?.(new Event(handler)), 0);
+			return request;
+		};
+		if (how === 'no-indexeddb') Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });
+		else if (how === 'throws') indexedDB.open = () => { throw new DOMException('refused by the check', 'SecurityError'); };
+		else if (how === 'open-error') indexedDB.open = answers('onerror');
+		else if (how === 'blocked') indexedDB.open = answers('onblocked');
+		else if (how === 'never') indexedDB.open = () => ({}); // a request that never answers
+		else if (how === 'quota-throws') IDBObjectStore.prototype.put = function () { throw new DOMException('refused by the check', 'QuotaExceededError'); };
+		else if (how === 'quota-aborts') {
+			const put = IDBObjectStore.prototype.put; // the real put, then the transaction fails the way a full disk makes it fail
+			IDBObjectStore.prototype.put = function (...args) {
+				const request = put.apply(this, args);
+				queueMicrotask(() => this.transaction.abort());
+				return request;
+			};
+		}
+	}, mode);
+
+check('keep: the control sits in the viewer header, off by default, with its note; nothing is stored unasked; the example has none', async ({ page, files }) => {
+	assert(!(await visible(page, '#saved-file')), 'the chooser offers a saved file when nothing was saved');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	const box = page.getByLabel(KEEP_LABEL);
+	assert(await box.isVisible(), `no checkbox labelled "${KEEP_LABEL}"`);
+	assert((await page.locator('#viewer-header #keep-file').count()) === 1, 'the control is not in the viewer header');
+	assert((await box.getAttribute('type')) === 'checkbox', 'the control is not a checkbox');
+	assert((await text(page, '#keep')).includes('Stored only in this browser.'), `the note is missing: "${await text(page, '#keep')}"`);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'a file just opened');
+	assert((await storedText(page)) === null, 'a file was stored without being asked');
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file that was never kept');
+	await page.click('#example');
+	await page.locator(ROWS).first().waitFor();
+	assert(!(await visible(page, '#keep')) && !(await visible(page, '#keep-file')), 'the example offers to be kept');
+});
+
+check('keep: ticking saves the file ("Saved in this browser." and Forget); a reload restores the same export with filters, sort and grouping at their defaults', async ({ page, files }) => {
+	await loadBig(page, files);
+	await page.fill('#search', 'cafe');
+	await waitForResultLine(page, logic.applyFilters(BIG_DATA.items, filtersWith({ search: 'cafe' })).length, 1000);
+	await setSort(page, 'likes');
+	await setGroup(page, 'author');
+	await keepIt(page);
+	await assertKeepUi(page, { control: true, checked: true, status: SAVED_STATUS, forget: true }, 'after keeping');
+	assert((await storedText(page)) === readFileSync(files.big, 'utf8'), 'the stored text is not the file as it was chosen');
+	await page.reload();
+	await waitForRows(page, 100);
+	await waitForResultLine(page, 1000, 1000);
+	assert((await text(page, '#summary')) === BIG_SUMMARY, `the restored header reads "${await text(page, '#summary')}"`);
+	assert(!(await visible(page, '#chooser')) && !(await visible(page, '#load-message')), 'the chooser or a message shows next to the restored file');
+	await assertKeepUi(page, { control: true, checked: true, status: SAVED_STATUS, forget: true }, 'after a reload');
+	const arrangement = await page.evaluate(() => ({ search: document.getElementById('search').value, sort: document.getElementById('sort-by').value, group: document.getElementById('group-by').value }));
+	assert(arrangement.search === '' && arrangement.sort === 'bookmarked' && arrangement.group === 'none', `the restored file did not start from the defaults: ${JSON.stringify(arrangement)}`);
+	assert(!(await visible(page, '#example-label')), 'a restored file is labelled as example data');
+});
+
+check('keep: a restored file goes through the usual path: the partial banner and the schema warning come back', async ({ page, files }) => {
+	await chooseFile(page, files.partial);
+	await waitForRows(page, 40);
+	await keepIt(page);
+	await page.reload();
+	await waitForRows(page, 40);
+	const said = await text(page, '#partial-banner');
+	assert(said.includes('This is a partial export.') && said.includes('Rate limited by X after 40 bookmarks.'), `the restored partial export shows "${said}"`);
+	await page.click('#open-another');
+	await chooseFile(page, files.newer);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	await page.reload();
+	await waitForRows(page, 30);
+	assert((await text(page, '#notices')).includes('export format version 2'), `the restored file shows notices "${await text(page, '#notices')}"`);
+});
+
+check('keep: a file that is not ticked is not restored; opening and leaving a file stores nothing', async ({ page, files }) => {
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')) && !(await visible(page, '#load-message')), 'a reload did not show the plain chooser');
+	assert((await storedText(page)) === null, 'a file was stored without being kept');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await page.click('#keep-file');
+	await page.click('#keep-file'); // ticked, then unticked again
+	await page.waitForTimeout(300);
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a file that was unticked again was restored');
+	await waitForStored(page, null, 'after ticking and unticking');
+});
+
+check('keep: "Forget" and unticking clear the stored file, untick the box, hide the status, and a reload shows the chooser', async ({ page, files }) => {
+	const small = readFileSync(files.small, 'utf8');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	await page.click('#forget-file');
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after Forget');
+	await assertFocus(page, '#keep-file', 'Forget');
+	await waitForStored(page, null, 'after Forget');
+	assert((await rowCount(page)) === 30, 'forgetting closed the file that is open');
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file that was forgotten');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page); // keeping again works after forgetting
+	await waitForStored(page, small, 'after keeping again');
+	await page.click('#keep-file'); // unticking does the same as Forget
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after unticking');
+	await assertFocus(page, '#keep-file', 'unticking');
+	await waitForStored(page, null, 'after unticking');
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file that was unticked');
+});
+
+check('keep: opening a different file unticks the box while the old file stays stored, until the new one is kept', async ({ page, files }) => {
+	const small = readFileSync(files.small, 'utf8');
+	const big = readFileSync(files.big, 'utf8');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	await page.click('#open-another');
+	await chooseFile(page, files.big);
+	await waitForRows(page, 100);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'a different file opened');
+	assert((await storedText(page)) === small, 'opening another file changed what is stored');
+	await page.reload();
+	await waitForRows(page, 30);
+	assert((await text(page, '#summary')) === SMALL_SUMMARY, 'a reload did not restore the file that was kept');
+	await assertKeepUi(page, { control: true, checked: true, status: SAVED_STATUS, forget: true }, 'the old file restored');
+	await page.click('#open-another');
+	await page.click('#example');
+	await page.locator(ROWS).first().waitFor();
+	assert(!(await visible(page, '#keep')), 'the example offers to be kept');
+	assert((await storedText(page)) === small, 'opening the example changed what is stored');
+	await page.click('#open-another');
+	await chooseFile(page, files.big);
+	await waitForRows(page, 100);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'the example left');
+	await keepIt(page);
+	assert((await storedText(page)) === big, 'keeping the new file did not replace the old one');
+	await page.reload();
+	await waitForRows(page, 100);
+	assert((await text(page, '#summary')) === BIG_SUMMARY, 'a reload did not restore the file that was kept last');
+});
+
+check('keep: on the chooser, a saved file is offered with "Open it" and "Forget"', async ({ page, files }) => {
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	await page.click('#open-another');
+	assert((await text(page, '#saved-file')).includes(SAVED_LINE), `the chooser line reads "${await text(page, '#saved-file')}"`);
+	assert((await page.locator('#saved-file button').allInnerTexts()).join('|') === 'Open it|Forget', 'the saved file line lacks its "Open it" and "Forget" buttons');
+	assert((await page.locator('#drop-zone ~ #saved-file').count()) === 1, 'the saved file line is not under the drop zone');
+	await page.click('#open-saved');
+	await waitForRows(page, 30);
+	await assertKeepUi(page, { control: true, checked: true, status: SAVED_STATUS, forget: true }, 'opened from the chooser');
+	assert(!(await visible(page, '#saved-file')), 'the saved line is still showing next to the open file');
+	await page.click('#open-another');
+	await page.click('#forget-saved');
+	assert(!(await visible(page, '#saved-file')), 'the saved line stays after Forget');
+	await assertFocus(page, '#choose-file', 'Forget on the chooser');
+	await waitForStored(page, null, 'Forget on the chooser');
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file that was forgotten on the chooser');
+});
+
+check('keep: stored text that is not JSON, or not an export, is forgotten silently and the chooser shows', async ({ page }) => {
+	const notExports = [
+		['{"bookmarks": [ {"id": "1", ', 'cut-off JSON'],
+		['', 'an empty string'],
+		['null', 'null'],
+		['"just a string"', 'a JSON string'],
+		['[]', 'an array'],
+		['{"hello":"world","items":[1,2,3]}', 'an object that is not an export'],
+		['{"schemaVersion":1,"complete":true,"bookmarks":[1,"two",{"fullText":"no id"}]}', 'an export whose entries are all unreadable'],
+	];
+	for (const [value, what] of notExports) {
+		await seedStored(page, value);
+		await page.reload();
+		await waitForStored(page, null, what);
+		assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), `${what}: the chooser is not showing`);
+		assert(!(await visible(page, '#load-message')) && (await text(page, '#load-message')) === '', `${what}: a message was shown`);
+		assert(!(await visible(page, '#saved-file')), `${what}: the chooser still offers a saved file`);
+	}
+});
+
+check('keep: a restore that finishes late does not replace a file chosen, or the example opened, meanwhile; the chooser is not delayed', async ({ page, files }) => {
+	const small = readFileSync(files.small, 'utf8');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	await slowStore(page, { load: 1500 });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'the chooser is not showing while the restore is pending');
+	await chooseFile(page, files.big);
+	await waitForRows(page, 100);
+	await page.waitForTimeout(2200); // the restore finishes about 1.5 s after the page started
+	assert((await text(page, '#summary')) === BIG_SUMMARY, `a late restore replaced the chosen file: the header reads "${await text(page, '#summary')}"`);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after the late restore');
+	assert((await storedText(page)) === small, 'the stored file changed');
+	await page.click('#open-another');
+	assert(await visible(page, '#saved-file'), 'the file found by the late restore is not offered on the chooser');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await page.click('#example');
+	await page.locator(ROWS).first().waitFor();
+	await page.waitForTimeout(2200);
+	assert((await visible(page, '#example-label')) && !(await visible(page, '#keep')), 'a late restore replaced the example');
+	await page.reload({ waitUntil: 'domcontentloaded' }); // and with nothing in its way, the restore does switch to the file
+	assert(await visible(page, '#drop-zone'), 'the chooser is not showing while the restore is pending');
+	await waitForRows(page, 30);
+	assert((await text(page, '#summary')) === SMALL_SUMMARY, 'the restore did not open the kept file');
+});
+
+check('keep: a save that finishes after another file was opened, or after the box was unticked, does not mark what is on screen as kept', async ({ page, files }) => {
+	const big = readFileSync(files.big, 'utf8');
+	await slowStore(page, { save: 1000 });
+	await page.reload();
+	await chooseFile(page, files.big);
+	await waitForRows(page, 100);
+	await page.click('#keep-file'); // the save takes a second
+	await page.click('#open-another');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await page.waitForTimeout(1500);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'the save of the previous file finished');
+	assert((await text(page, '#summary')) === SMALL_SUMMARY, 'the file on screen changed');
+	assert((await storedText(page)) === big, 'the save of the previous file did not complete');
+	await page.click('#keep-file');
+	await page.click('#keep-file'); // unticked before the save finished
+	await page.waitForTimeout(1500);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'the box was unticked before the save finished');
+});
+
+for (const mode of ['no-indexeddb', 'throws', 'open-error', 'blocked', 'never', 'quota-throws', 'quota-aborts']) {
+	check(`keep: when storage fails (${mode}), loading still works, nothing is shown, the box ends unticked, and the store never rejects`, async ({ page, files, problems }) => {
+		await breakIndexedDb(page, mode);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		assert((await visible(page, '#drop-zone')) && !(await visible(page, '#load-message')) && !(await visible(page, '#saved-file')), 'the chooser is not showing at once, or shows a message');
+		const started = Date.now();
+		await chooseFile(page, files.small);
+		await waitForRows(page, 30);
+		assert(Date.now() - started < 2000, `opening a file took ${Date.now() - started} ms: it waited for storage`);
+		assert(!(await visible(page, '#load-message')) && (await text(page, '#notices')) === '', 'something was shown about storage when a file opened');
+		await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'a file just opened');
+		const ticked = Date.now();
+		await page.click('#keep-file');
+		if (mode === 'never') {
+			await assertKeepUi(page, { checked: true, status: '' }, 'a save that has not answered yet');
+			assert(!(await visible(page, '#load-message')), 'a message shows while the save is pending');
+		}
+		await page.waitForFunction(() => !document.getElementById('keep-file').checked, null, { timeout: 4500 });
+		const took = Date.now() - ticked;
+		assert(mode !== 'never' || took > 1500, `the box was unticked after ${took} ms, before the store could have given up waiting`);
+		assert(took < 4200, `the box was unticked only after ${took} ms`);
+		await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after the failed save');
+		assert(!(await visible(page, '#load-message')) && (await text(page, '#notices')) === '' && (await rowCount(page)) === 30, 'the failed save showed a message or disturbed the file');
+		const direct = await page.evaluate(() => {
+			const outcome = (name, call) => call().then((value) => [name, value === undefined ? 'undefined' : value], (error) => [`${name} rejected`, String(error)]);
+			return Promise.all([outcome('save', () => BookmarkStore.save('text')), outcome('load', () => BookmarkStore.load()), outcome('forget', () => BookmarkStore.forget())]);
+		});
+		assert(JSON.stringify(direct) === JSON.stringify([['save', false], ['load', null], ['forget', 'undefined']]), `the store answered ${JSON.stringify(direct)}`);
+		assert(problems.length === 0, `problems: ${problems.join('; ')}`);
+	});
+}
+
+check('keep: without BookmarkStore the page works as before and offers no keep control', async ({ page, files }) => {
+	await page.route('**/store.js', (route) => route.fulfill({ contentType: 'text/javascript', body: '' }));
+	await page.reload();
+	assert((await page.evaluate(() => typeof BookmarkStore)) === 'undefined', 'BookmarkStore is still defined');
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#load-message')), 'the chooser is not showing');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	assert(!(await visible(page, '#keep')), 'the keep control shows with no storage behind it');
+	await page.click('#open-another');
+	assert(!(await visible(page, '#saved-file')), 'the saved file line shows with no storage behind it');
+	await page.click('#example');
+	await page.locator(ROWS).first().waitFor();
+});
+
+check('keep: BookmarkStore saves one text under one key, replaces it, never rejects, closes its connection, and uses no other storage', async ({ page }) => {
+	const run = await page.evaluate(async () => {
+		const out = {};
+		out.first = await BookmarkStore.save('first');
+		out.loaded = await BookmarkStore.load();
+		out.second = await BookmarkStore.save('second');
+		out.replaced = await BookmarkStore.load();
+		out.notText = await BookmarkStore.save(42);
+		out.still = await BookmarkStore.load();
+		out.forgot = (await BookmarkStore.forget()) === undefined;
+		out.gone = await BookmarkStore.load();
+		out.forgotAgain = (await BookmarkStore.forget()) === undefined;
+		return out;
+	});
+	assert(JSON.stringify(run) === JSON.stringify({ first: true, loaded: 'first', second: true, replaced: 'second', notText: false, still: 'second', forgot: true, gone: null, forgotAgain: true }), `the store answered ${JSON.stringify(run)}`);
+	await page.evaluate(() => BookmarkStore.save('kept text'));
+	assert((await storedText(page)) === 'kept text', 'the text is not stored under the key "last-export" in the "files" store of "x-bookmarks-viewer"');
+	const shape = await page.evaluate(async () => {
+		const databases = await indexedDB.databases();
+		const db = await new Promise((resolve) => {
+			const open = indexedDB.open('x-bookmarks-viewer');
+			open.onsuccess = () => resolve(open.result);
+		});
+		const stores = [...db.objectStoreNames];
+		const keys = await new Promise((resolve) => {
+			const request = db.transaction('files').objectStore('files').getAllKeys();
+			request.onsuccess = () => resolve(request.result);
+		});
+		db.close();
+		const deleted = await new Promise((resolve) => {
+			const request = indexedDB.deleteDatabase('x-bookmarks-viewer'); // "blocked" means a connection was left open
+			request.onblocked = () => resolve(true);
+			request.onsuccess = () => resolve(false);
+			request.onerror = () => resolve('error');
+		});
+		return { databases: databases.map((entry) => `${entry.name}@${entry.version}`), stores, keys, blocked: deleted, local: localStorage.length, session: sessionStorage.length, cookie: document.cookie, caches: await caches.keys() };
+	});
+	assert(JSON.stringify(shape) === JSON.stringify({ databases: ['x-bookmarks-viewer@1'], stores: ['files'], keys: ['last-export'], blocked: false, local: 0, session: 0, cookie: '', caches: [] }), `the storage looks like ${JSON.stringify(shape)} (blocked: true means a connection was left open)`);
+});
+
+check('keep: the source keeps only the file text, in IndexedDB: no localStorage, sessionStorage, cookies or cache storage', async () => {
+	for (const name of ['app.js', 'store.js']) {
+		const found = readFileSync(join(VIEWER_DIR, name), 'utf8').match(/localStorage|sessionStorage|document\.cookie|caches\.|cookieStore|navigator\.storage/g);
+		assert(found === null, `${name} uses ${found?.join(', ')}`);
+	}
+});
+
+check(
+	'file://: keep: keeping works or fails silently; the page loads and nothing fails',
+	async ({ page, files }) => {
+		await chooseFile(page, files.small);
+		await waitForRows(page, 30);
+		await page.click('#keep-file');
+		await page.waitForFunction((saved) => document.getElementById('keep-status').textContent.trim() === saved || !document.getElementById('keep-file').checked, SAVED_STATUS, { timeout: 5000 });
+		const ui = await keepUi(page);
+		assert(ui.checked ? ui.status === SAVED_STATUS && ui.forget : ui.status === '' && !ui.forget, `the keep control shows ${JSON.stringify(ui)}`);
+		assert(!(await visible(page, '#load-message')), 'a message was shown');
+		await page.reload();
+		if (ui.checked) await waitForRows(page, 30);
+		else await settleRestore(page);
+		assert(ui.checked ? (await rowCount(page)) === 30 : await visible(page, '#drop-zone'), `after a reload the page shows neither the kept file nor the chooser (kept: ${ui.checked})`);
+	},
+	{ via: 'file' },
+);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 

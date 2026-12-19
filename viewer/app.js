@@ -6,6 +6,7 @@
 	'use strict';
 
 	const L = globalThis.BookmarkLogic;
+	const Store = globalThis.BookmarkStore; // undefined when store.js did not load: then there is nothing to keep a file in
 	const BATCH_SIZE = 100; // rows added to the list at a time
 	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
 	const CLAMP_CANDIDATE_LENGTH = 160; // shorter texts with few line breaks cannot reach six lines
@@ -39,6 +40,10 @@
 		groups: [], // what the list shows: each group from BookmarkLogic.groupItems with its <section> and rows <div> once drawn
 		cursor: { group: 0, item: 0 }, // the next item to render
 		loadToken: 0, // so a slow read of an older file cannot replace a newer one
+		fileText: null, // the raw text of the file now shown (never the example); only there so it can be kept
+		kept: false, // true only while the file shown is the one stored in this browser
+		keepOp: 0, // counts the changes to what is kept, so a slow save cannot mark a different file or an unticked box as kept
+		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
 		images: { failures: 0, disabled: false },
 	};
 
@@ -181,29 +186,38 @@
 			showMessage("This file is not valid JSON, so it can't be an export from x-bookmarks-export. Choose the bookmarks.json file the tool created.");
 			return;
 		}
-		openParsed(parsed, false);
+		const read = readExport(parsed);
+		if (read.data === undefined) showMessage(read.message);
+		else showFile(read.data, { text: content });
 	}
 
 	function openExample() {
 		state.loadToken += 1;
-		openParsed(globalThis.BookmarkExample, true);
+		const read = readExport(globalThis.BookmarkExample);
+		if (read.data === undefined) showMessage(read.message);
+		else showFile(read.data, { isExample: true });
 	}
 
-	function openParsed(parsed, isExample) {
+	// The data to show for a parsed file, or { message } saying why it cannot be shown.
+	function readExport(parsed) {
 		const result = L.loadExport(parsed);
-		if (!result.ok) {
-			showMessage(result.message);
-			return;
-		}
+		if (!result.ok) return { message: result.message };
 		const { data } = result;
 		const entries = parsed.bookmarks.length;
 		if (data.items.length === 0 && entries > 0) {
 			const reason = `None of the ${NUMBER.format(entries)} entries in this file could be read, so it doesn't look like an export from x-bookmarks-export.`;
-			showMessage([reason, ...data.meta.warnings].join(' '));
-			return;
+			return { message: [reason, ...data.meta.warnings].join(' ') };
 		}
+		return { data };
+	}
+
+	// Shows a file that readExport accepted. `text` is the file as it was read, `kept` whether it is the one stored in this browser.
+	function showFile(data, { isExample = false, text = null, kept = false } = {}) {
 		state.data = data;
 		state.isExample = isExample;
+		state.fileText = isExample ? null : text;
+		state.kept = kept && !isExample;
+		state.keepOp += 1;
 		state.folderNames = new Map();
 		for (const folder of data.folders) {
 			const id = folderIdOf(folder);
@@ -221,6 +235,10 @@
 
 	function showChooser() {
 		state.data = null;
+		state.fileText = null;
+		state.kept = false; // the file stays stored; it is just no longer the one on screen
+		state.keepOp += 1;
+		renderKeep();
 		clearTimeout(state.searchTimer);
 		clearList();
 		els.viewer.hidden = true;
@@ -252,6 +270,7 @@
 		const exported = L.formatUtcDate(meta.exportedAt);
 		if (exported !== '') parts.push(`exported ${exported}`);
 		els.summary.textContent = parts.join(' · ');
+		renderKeep();
 
 		els.partialBanner.hidden = meta.complete;
 		if (!meta.complete) {
@@ -264,6 +283,80 @@
 		els.layout.hidden = items.length === 0;
 		els.empty.hidden = items.length > 0;
 		els.empty.textContent = items.length > 0 ? '' : 'This export has no bookmarks. If you expected some, run x-bookmarks-export again and open the new file.';
+	}
+
+	// ---- keeping the file in this browser ---------------------------------------------------------------------------
+	// Opt-in, and only the text of one file is kept (store.js). Storage is a convenience: it may be missing, blocked or full,
+	// and then nothing is shown about it; the box is simply not ticked.
+
+	// A call to the store that cannot fail: `failure` is the answer when it throws, rejects or the store is missing.
+	async function storage(method, failure, ...args) {
+		try {
+			return await Store[method](...args);
+		} catch {
+			return failure;
+		}
+	}
+
+	// The keep control follows state: shown for a file of the user's own, ticked and with its status while that file is the stored one.
+	function renderKeep() {
+		els.keep.hidden = Store === undefined || state.isExample || state.fileText === null;
+		els.keepFile.checked = state.kept;
+		els.keepStatus.textContent = state.kept ? 'Saved in this browser.' : '';
+		els.forgetFile.hidden = !state.kept;
+	}
+
+	function setStored(stored) {
+		state.stored = stored && Store !== undefined;
+		els.savedFile.hidden = !state.stored;
+	}
+
+	async function onKeepChange() {
+		if (!els.keepFile.checked) {
+			forgetStored();
+			return;
+		}
+		const op = ++state.keepOp;
+		const saved = await storage('save', false, state.fileText);
+		guarded(() => {
+			if (saved) setStored(true); // whatever is on screen now, the file that was saved is stored
+			if (op !== state.keepOp) return; // another file was opened, or the box was unticked, meanwhile
+			state.kept = saved;
+			renderKeep();
+		});
+	}
+
+	// Removes the stored file. The file on screen, if any, stays and is no longer kept.
+	async function forgetStored() {
+		state.keepOp += 1;
+		state.kept = false;
+		renderKeep();
+		setStored(false);
+		await storage('forget', undefined);
+		setStored(false);
+	}
+
+	// Opens the file stored in this browser, if there is one and it is a usable export. Otherwise it says nothing, and
+	// text that is no longer an export is forgotten. At startup the chooser is already showing: a file chosen before this
+	// finishes wins.
+	async function openStored() {
+		const token = ++state.loadToken;
+		const text = await storage('load', null);
+		guarded(() => {
+			setStored(typeof text === 'string');
+			if (typeof text !== 'string' || token !== state.loadToken) return;
+			let read = {}; // no data: not JSON, unless the next line says otherwise
+			try {
+				read = readExport(JSON.parse(text));
+			} catch {
+				// not JSON
+			}
+			if (read.data === undefined) {
+				forgetStored();
+				return;
+			}
+			showFile(read.data, { text, kept: true });
+		});
 	}
 
 	// ---- list -------------------------------------------------------------------------------------------------------
@@ -864,6 +957,19 @@
 			if (file) openFile(file);
 		});
 		listen(els.example, 'click', openExample);
+		listen(els.keepFile, 'change', onKeepChange);
+		listen(els.forgetFile, 'click', () => {
+			forgetStored();
+			els.keepFile.focus(); // the Forget button is gone
+		});
+		listen(els.openSaved, 'click', async () => {
+			await openStored();
+			if (!els.chooser.hidden) els.chooseFile.focus(); // it was not a usable export: the button is gone
+		});
+		listen(els.forgetSaved, 'click', () => {
+			forgetStored();
+			els.chooseFile.focus();
+		});
 		listen(els.openAnother, 'click', () => {
 			state.loadToken += 1;
 			showChooser();
@@ -942,12 +1048,19 @@
 			chooseFile: 'choose-file',
 			fileInput: 'file-input',
 			example: 'example',
+			savedFile: 'saved-file',
+			openSaved: 'open-saved',
+			forgetSaved: 'forget-saved',
 			loadMessage: 'load-message',
 			viewer: 'viewer',
 			viewerTitle: 'viewer-title',
 			exampleLabel: 'example-label',
 			summary: 'summary',
 			openAnother: 'open-another',
+			keep: 'keep',
+			keepFile: 'keep-file',
+			keepStatus: 'keep-status',
+			forgetFile: 'forget-file',
 			partialBanner: 'partial-banner',
 			notices: 'notices',
 			empty: 'empty',
@@ -988,6 +1101,7 @@
 		state.options.kind = buildOptions(els.kindOptions, 'checkbox', 'kind', KIND_OPTIONS.map(([value, text]) => ({ value, text })));
 		state.options.media = buildOptions(els.mediaOptions, 'checkbox', 'media', MEDIA_OPTIONS.map(([value, text]) => ({ value, text })));
 		bindEvents();
+		openStored(); // if a file was kept, it opens as soon as it is read
 	}
 
 	init();

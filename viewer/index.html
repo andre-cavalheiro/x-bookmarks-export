@@ -21,6 +21,11 @@
 					<button id="example" class="button" type="button">See an example</button>
 				</div>
 			</div>
+			<p id="saved-file" hidden>
+				<span>A file is saved in this browser.</span>
+				<button id="open-saved" class="button" type="button">Open it</button>
+				<button id="forget-saved" class="button" type="button">Forget</button>
+			</p>
 			<p id="load-message" role="alert" hidden></p>
 		</section>
 
@@ -32,6 +37,12 @@
 				</div>
 				<p id="summary"></p>
 				<button id="open-another" class="button" type="button">Open another file</button>
+				<div id="keep" hidden>
+					<label class="option"><input id="keep-file" type="checkbox"><span class="option-text">Keep this file in this browser for next time</span></label>
+					<span class="note">Stored only in this browser.</span>
+					<span id="keep-status" role="status"></span>
+					<button id="forget-file" class="button" type="button" hidden>Forget</button>
+				</div>
 			</header>
 			<p id="partial-banner" role="alert" hidden></p>
 			<div id="notices" role="status"></div>
@@ -114,6 +125,7 @@
 	</main>
 
 	<script src="logic.js"></script>
+	<script src="store.js"></script>
 	<script src="example-data.js"></script>
 	<script src="app.js"></script>
 </body>
