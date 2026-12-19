@@ -310,5 +310,145 @@
 		};
 	};
 
+	// ---- sorting -------------------------------------------------------------------------------------------------------
+
+	api.SORT_KEYS = Object.freeze(['bookmarked', 'date', 'likes', 'views', 'author']);
+
+	const finiteNumber = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+	const ascending = (a, b) => a - b;
+	const descending = (a, b) => b - a;
+	// Plain code-unit comparison (not localeCompare), so the order is the same on every machine.
+	const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+	// Per sort key: how to read an item's value (null when it has none) and how two values compare in the key's default
+	// direction. Reversing flips that comparison; a missing value goes last whichever way the sort runs.
+	const SORTS = {
+		bookmarked: { value: (item) => finiteNumber(item.position), compare: ascending },
+		date: { value: (item) => finiteNumber(item.x.ts), compare: descending },
+		likes: { value: (item) => finiteNumber(item.x.post.likeCount), compare: descending },
+		views: { value: (item) => finiteNumber(item.x.post.viewCount), compare: descending },
+		author: {
+			value: (item) => {
+				const name = api.normalize(item.x.authorName);
+				return name === '' ? null : { name, handle: item.x.handle };
+			},
+			compare: (a, b) => compareText(a.name, b.name) || compareText(a.handle, b.handle),
+		},
+	};
+
+	// A new, stable array: items that compare equal keep their incoming order, even when reversed. An unknown key sorts
+	// like 'bookmarked'. Neither the array nor the items are changed.
+	api.sortItems = function sortItems(items, key, reversed = false) {
+		const spec = Object.hasOwn(SORTS, key) ? SORTS[key] : SORTS.bookmarked;
+		const direction = reversed ? -1 : 1;
+		const rows = asArray(items).map((item) => ({ item, value: spec.value(item) }));
+		rows.sort((a, b) => {
+			if (a.value === null) return b.value === null ? 0 : 1;
+			if (b.value === null) return -1;
+			return direction * spec.compare(a.value, b.value);
+		});
+		return rows.map((row) => row.item);
+	};
+
+	// ---- grouping ------------------------------------------------------------------------------------------------------
+
+	api.GROUP_KEYS = Object.freeze(['none', 'folder', 'author', 'month', 'language', 'domain']);
+
+	// Fixed English names, so a month reads the same whatever the machine's locale or time zone.
+	const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+	// 'YYYY-MM' (always UTC) as "March 2024".
+	function monthLabel(month) {
+		const name = MONTH_NAMES[Number(month.slice(5, 7)) - 1];
+		return name === undefined ? month : `${name} ${Number(month.slice(0, 4))}`;
+	}
+
+	let languageNames; // made on first use; Intl.DisplayNames may be missing in an odd environment
+
+	// The English name of a language code ("English" for 'en'); the code itself when Intl does not know or accept it.
+	function languageLabel(code) {
+		try {
+			if (languageNames === undefined) languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+			const name = languageNames.of(code);
+			return typeof name === 'string' && name !== '' ? name : code;
+		} catch {
+			return code;
+		}
+	}
+
+	// Folder id (as a string) to folder name, for folders that have both. Folders without an id or a usable name are skipped.
+	function folderNames(folders) {
+		const names = new Map();
+		for (const folder of asArray(folders)) {
+			if (!isObject(folder) || (typeof folder.id !== 'string' && typeof folder.id !== 'number')) continue;
+			const id = String(folder.id);
+			if (!names.has(id) && typeof folder.name === 'string' && folder.name.trim() !== '') names.set(id, folder.name);
+		}
+		return names;
+	}
+
+	// Sorts items into groups. keysOf(item) lists the group keys an item belongs to (none: the item goes in the
+	// `missing` group, which always comes last); labelOf(key, firstItem) names a group. Groups are ordered newest-key-first
+	// when `newestFirst` is set (months), otherwise by size, then by normalized label. Items keep their incoming order.
+	function buildGroups(items, keysOf, labelOf, missing, newestFirst) {
+		const groups = new Map();
+		const missingGroup = { key: missing.key, label: missing.label, items: [] };
+		for (const item of items) {
+			const keys = keysOf(item);
+			if (keys.length === 0) {
+				missingGroup.items.push(item);
+				continue;
+			}
+			for (const key of keys) {
+				let group = groups.get(key);
+				if (group === undefined) {
+					group = { key, label: labelOf(key, item), items: [] };
+					groups.set(key, group);
+				}
+				group.items.push(item);
+			}
+		}
+
+		const list = [...groups.values()];
+		if (newestFirst) {
+			list.sort((a, b) => compareText(b.key, a.key));
+		} else {
+			const names = new Map(list.map((group) => [group, api.normalize(group.label)]));
+			list.sort((a, b) => b.items.length - a.items.length || compareText(names.get(a), names.get(b)));
+		}
+		if (missingGroup.items.length > 0) list.push(missingGroup);
+		return list;
+	}
+
+	// Splits items into labelled groups by one of GROUP_KEYS (an unknown key means 'none'). Groups with no items are
+	// left out. Neither the items nor `folders` (the export's folder list, for names) are changed.
+	api.groupItems = function groupItems(items, key, folders) {
+		const list = asArray(items);
+		switch (key) {
+			case 'folder': {
+				const names = folderNames(folders);
+				return buildGroups(list, (item) => folderKeys(item.x), (id) => names.get(id) ?? id, { key: 'none', label: 'No folder' });
+			}
+			case 'author':
+				return buildGroups(
+					list,
+					(item) => (item.x.handle === '' ? [] : [item.x.handle]),
+					(handle, item) => {
+						const userName = asString(item.x.post.tweetBy?.userName); // the handle as the author writes it
+						return api.normalize(item.x.authorName) === '' ? `@${userName}` : `${item.x.authorName} (@${userName})`;
+					},
+					{ key: '', label: 'Unknown' },
+				);
+			case 'month':
+				return buildGroups(list, (item) => (item.x.month === null ? [] : [item.x.month]), monthLabel, { key: '', label: 'Unknown' }, true);
+			case 'language':
+				return buildGroups(list, (item) => (item.x.lang === null ? [] : [item.x.lang]), languageLabel, { key: '', label: 'Unknown' });
+			case 'domain':
+				return buildGroups(list, (item) => (item.x.domain === null ? [] : [item.x.domain]), (domain) => domain, { key: '', label: 'No link' });
+			default:
+				return list.length === 0 ? [] : [{ key: '', label: 'All bookmarks', items: [...list] }];
+		}
+	};
+
 	globalThis.BookmarkLogic = api;
 })();
