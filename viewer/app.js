@@ -12,6 +12,12 @@
 	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
 	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
 	const NUMBER = new Intl.NumberFormat('en');
+	const GROUP_LABELS = { none: 'None', folder: 'Folder', author: 'Author', month: 'Month', language: 'Language', domain: 'Link domain' };
+	const SORT_LABELS = { bookmarked: 'Bookmarked', date: 'Post date', likes: 'Likes', views: 'Views', author: 'Author' };
+	// The direction button's text for each sort: [the sort's own direction, reversed].
+	const NEWEST_FIRST = ['Newest first', 'Oldest first'];
+	const MOST_FIRST = ['Most first', 'Fewest first'];
+	const DIRECTION_LABELS = { bookmarked: NEWEST_FIRST, date: NEWEST_FIRST, likes: MOST_FIRST, views: MOST_FIRST, author: ['A to Z', 'Z to A'] };
 
 	const state = {
 		data: null, // the loaded export, from BookmarkLogic.loadExport
@@ -27,9 +33,11 @@
 		authorNames: new Map(), // handle -> display name, for chips
 		authorText: new Map(), // handle -> normalized name and handle, for the author finder
 		searchTimer: 0,
-		groups: [], // what the list shows, from BookmarkLogic.groupItems
+		sort: { key: 'bookmarked', reversed: false },
+		group: 'none', // one of GROUP_KEYS
+		collapsed: new Set(), // keys of the groups the user closed, for the grouping now selected
+		groups: [], // what the list shows: each group from BookmarkLogic.groupItems with its <section> and rows <div> once drawn
 		cursor: { group: 0, item: 0 }, // the next item to render
-		rowsHost: null, // where rows of the current group go
 		loadToken: 0, // so a slow read of an older file cannot replace a newer one
 		images: { failures: 0, disabled: false },
 	};
@@ -44,6 +52,21 @@
 		if (className) node.className = className;
 		if (text !== undefined) node.textContent = text;
 		return node;
+	}
+
+	// Runs one step of showing a file. A failure leaves nothing half-built: the chooser comes back with a plain message.
+	function guarded(step) {
+		try {
+			step();
+		} catch (error) {
+			console.error('Bookmarks viewer could not show this file:', error);
+			showMessage('Something went wrong showing this file. Try another file, or reload the page.');
+		}
+	}
+
+	// addEventListener for anything that draws the list: the handler runs guarded.
+	function listen(target, type, handler) {
+		target.addEventListener(type, (event) => guarded(() => handler(event)));
 	}
 
 	const plural = (count, one, many) => `${NUMBER.format(count)} ${count === 1 ? one : many}`;
@@ -186,12 +209,7 @@
 			const id = folderIdOf(folder);
 			if (id !== null && typeof folder.name === 'string' && folder.name.trim() !== '' && !state.folderNames.has(id)) state.folderNames.set(id, folder.name);
 		}
-		try {
-			showViewer();
-		} catch (error) {
-			console.error('Bookmarks viewer could not show this file:', error);
-			showMessage('Something went wrong showing this file. Try another file, or reload the page.');
-		}
+		guarded(showViewer);
 	}
 
 	// Back to the chooser, with a message saying what went wrong.
@@ -217,6 +235,9 @@
 		els.viewer.hidden = false;
 		renderHeader();
 		buildPanel();
+		state.sort = { key: 'bookmarked', reversed: false };
+		state.group = 'none';
+		state.collapsed = new Set();
 		refreshResults();
 		window.scrollTo(0, 0);
 		els.viewerTitle.focus({ preventScroll: true });
@@ -250,32 +271,49 @@
 	function clearList() {
 		state.groups = [];
 		state.cursor = { group: 0, item: 0 };
-		state.rowsHost = null;
 		els.list.replaceChildren();
 		els.listEnd.hidden = true;
 	}
 
+	// Filtered items, sorted, then grouped, drawn from the top: the first batch of rows.
 	function renderList() {
 		clearList();
-		const sorted = L.sortItems(state.filtered, 'bookmarked');
-		state.groups = L.groupItems(sorted, 'none', state.data.folders);
+		renderToolbar();
+		const sorted = L.sortItems(state.filtered, state.sort.key, state.sort.reversed);
+		state.groups = L.groupItems(sorted, state.group, state.data.folders).map((group) => ({ ...group, section: null, rows: null }));
 		renderNextBatch();
+	}
+
+	// The controls above the list show state.sort and state.group.
+	function renderToolbar() {
+		const { key, reversed } = state.sort;
+		els.groupBy.value = state.group;
+		els.sortBy.value = key;
+		els.sortReverse.textContent = DIRECTION_LABELS[key][reversed ? 1 : 0];
+		els.sortReverse.setAttribute('aria-pressed', String(reversed));
+		els.groupActions.hidden = state.group === 'none';
+		els.groupNote.hidden = state.group !== 'folder' || state.filtered.length === 0;
 	}
 
 	const hasMoreRows = () => state.cursor.group < state.groups.length;
 
-	// Adds up to BATCH_SIZE rows, opening group sections as it reaches them.
+	// Adds up to BATCH_SIZE rows, opening group sections as it reaches them. A group the user closed gets its header and
+	// no rows, and costs nothing from the batch, so every group is reached.
 	function renderNextBatch() {
 		const added = [];
 		while (added.length < BATCH_SIZE && hasMoreRows()) {
 			const group = state.groups[state.cursor.group];
-			if (state.cursor.item === 0) state.rowsHost = appendGroup(group);
+			if (group.section === null) openGroup(group);
+			if (state.collapsed.has(group.key)) {
+				state.cursor = { group: state.cursor.group + 1, item: 0 };
+				continue;
+			}
 			const rows = [];
 			while (added.length + rows.length < BATCH_SIZE && state.cursor.item < group.items.length) {
 				rows.push(renderRow(group.items[state.cursor.item]));
 				state.cursor.item += 1;
 			}
-			state.rowsHost.append(...rows);
+			group.rows.append(...rows);
 			added.push(...rows);
 			if (state.cursor.item >= group.items.length) state.cursor = { group: state.cursor.group + 1, item: 0 };
 		}
@@ -283,18 +321,56 @@
 		els.listEnd.hidden = !hasMoreRows();
 	}
 
-	// A section for a group; it gets a heading only when the group has a name (grouping is on).
-	function appendGroup(group) {
-		const section = el('section', 'group');
-		if (group.key !== '') {
-			const heading = el('h2', 'group-title', group.label);
-			heading.append(' ', el('span', 'group-count', NUMBER.format(group.items.length)));
-			section.append(heading);
+	// A section for a group: a header when the list is grouped, then a place for the rows.
+	function openGroup(group) {
+		group.section = el('section', 'group');
+		if (state.group !== 'none') group.section.append(renderGroupHeader(group));
+		group.rows = el('div', 'group-rows');
+		group.section.append(group.rows);
+		els.list.append(group.section);
+	}
+
+	// A heading holding one button: the group's name and how many bookmarks of it match the filters. The chevron is drawn by CSS.
+	function renderGroupHeader(group) {
+		const heading = el('h2', 'group-title');
+		const toggle = el('button', 'group-toggle');
+		toggle.type = 'button';
+		toggle.setAttribute('aria-expanded', String(!state.collapsed.has(group.key)));
+		const chevron = el('span', 'group-chevron');
+		chevron.setAttribute('aria-hidden', 'true');
+		toggle.append(chevron, el('span', 'group-label', group.label), el('span', 'group-sep', ' · '), el('span', 'group-count', NUMBER.format(group.items.length)));
+		listen(toggle, 'click', () => toggleGroup(group, toggle));
+		heading.append(toggle);
+		return heading;
+	}
+
+	function toggleGroup(group, toggle) {
+		const closing = !state.collapsed.has(group.key);
+		if (closing) state.collapsed.add(group.key);
+		else state.collapsed.delete(group.key);
+		toggle.setAttribute('aria-expanded', String(!closing));
+		if (closing) closeGroup(group);
+		else openRows(group);
+	}
+
+	// Takes the rows of a group off the page. If the list had stopped in the middle of it, the rest is skipped.
+	function closeGroup(group) {
+		const index = state.groups.indexOf(group);
+		group.rows.replaceChildren();
+		if (state.cursor.group === index) state.cursor = { group: index + 1, item: 0 };
+		els.listEnd.hidden = !hasMoreRows();
+	}
+
+	// Puts the rows of a group back. The groups after it are taken off the page and come back, a batch at a time, as the
+	// list is scrolled; everything above stays as it is, so the page does not jump.
+	function openRows(group) {
+		const index = state.groups.indexOf(group);
+		for (const later of state.groups.slice(index + 1)) {
+			later.section?.remove();
+			later.section = later.rows = null;
 		}
-		const rows = el('div', 'group-rows');
-		section.append(rows);
-		els.list.append(section);
-		return rows;
+		state.cursor = { group: index, item: 0 };
+		renderNextBatch();
 	}
 
 	// ---- rows -------------------------------------------------------------------------------------------------------
@@ -651,7 +727,7 @@
 			const cross = el('span', 'chip-cross', '×');
 			cross.setAttribute('aria-hidden', 'true');
 			button.append(el('span', '', chip.text), cross);
-			button.addEventListener('click', () => removeChip(index));
+			listen(button, 'click', () => removeChip(index));
 			const item = el('li');
 			item.append(button);
 			return item;
@@ -660,7 +736,7 @@
 			const clear = el('button', 'chips-clear', 'Clear all');
 			clear.id = 'chips-clear';
 			clear.type = 'button';
-			clear.addEventListener('click', clearAll);
+			listen(clear, 'click', clearAll);
 			const item = el('li');
 			item.append(clear);
 			rows.push(item);
@@ -680,11 +756,16 @@
 		renderList();
 	}
 
+	// If the results start above the top of the screen, scrolls up to them.
+	function scrollToResultsTop() {
+		const top = els.results.getBoundingClientRect().top;
+		if (top < 0) window.scrollBy(0, top);
+	}
+
 	// The filters changed after the file was shown: show the new results from their top.
 	function onFiltersChanged() {
 		refreshResults();
-		const top = els.results.getBoundingClientRect().top;
-		if (top < 0) window.scrollBy(0, top);
+		scrollToResultsTop();
 	}
 
 	function removeChip(index) {
@@ -727,42 +808,84 @@
 		onFiltersChanged();
 	}
 
-	// Typing waits for a pause; a burst of keys makes one update. Adding a space or a capital changes nothing and is skipped.
+	// Typing waits for a pause; a burst of keys makes one update. A change that is only whitespace changes nothing and is skipped.
 	function onSearchInput() {
 		clearTimeout(state.searchTimer);
 		state.searchTimer = setTimeout(() => {
-			const changed = collapseSpaces(els.search.value) !== collapseSpaces(state.filters.search);
-			state.filters.search = els.search.value;
-			if (changed) onFiltersChanged();
+			guarded(() => {
+				const changed = collapseSpaces(els.search.value) !== collapseSpaces(state.filters.search);
+				state.filters.search = els.search.value;
+				if (changed) onFiltersChanged();
+			});
 		}, SEARCH_DELAY_MS);
+	}
+
+	// ---- group and sort events --------------------------------------------------------------------------------------
+
+	// Only the list is drawn again: facet counts and chips do not depend on how the results are arranged. The control that
+	// was used is not rebuilt, so it keeps focus.
+	function onArrangementChanged() {
+		renderList();
+		scrollToResultsTop();
+	}
+
+	function onGroupChange() {
+		state.group = els.groupBy.value;
+		state.collapsed = new Set(); // closed groups belong to the grouping they were closed in
+		onArrangementChanged();
+	}
+
+	function onSortChange() {
+		state.sort = { key: els.sortBy.value, reversed: false }; // a new key starts in its own direction
+		onArrangementChanged();
+	}
+
+	function onSortReverse() {
+		state.sort.reversed = !state.sort.reversed;
+		onArrangementChanged();
+	}
+
+	function onCollapseAll() {
+		state.collapsed = new Set(state.groups.map((group) => group.key));
+		renderList();
+	}
+
+	function onExpandAll() {
+		state.collapsed = new Set();
+		renderList();
 	}
 
 	// ---- events -----------------------------------------------------------------------------------------------------
 
 	function bindEvents() {
-		els.chooseFile.addEventListener('click', () => els.fileInput.click());
-		els.fileInput.addEventListener('change', () => {
+		listen(els.chooseFile, 'click', () => els.fileInput.click());
+		listen(els.fileInput, 'change', () => {
 			const file = els.fileInput.files[0];
 			if (file) openFile(file);
 		});
-		els.example.addEventListener('click', openExample);
-		els.openAnother.addEventListener('click', () => {
+		listen(els.example, 'click', openExample);
+		listen(els.openAnother, 'click', () => {
 			state.loadToken += 1;
 			showChooser();
 			els.chooseFile.focus();
 		});
-		els.showMore.addEventListener('click', renderNextBatch);
-		els.filters.addEventListener('change', onFilterChange);
-		els.search.addEventListener('input', onSearchInput);
-		els.authorFind.addEventListener('input', renderAuthors);
-		els.clearFilters.addEventListener('click', clearAll);
-		els.noResultsClear.addEventListener('click', clearAll);
+		listen(els.showMore, 'click', renderNextBatch);
+		listen(els.filters, 'change', onFilterChange);
+		listen(els.search, 'input', onSearchInput);
+		listen(els.authorFind, 'input', renderAuthors);
+		listen(els.clearFilters, 'click', clearAll);
+		listen(els.noResultsClear, 'click', clearAll);
+		listen(els.groupBy, 'change', onGroupChange);
+		listen(els.sortBy, 'change', onSortChange);
+		listen(els.sortReverse, 'click', onSortReverse);
+		listen(els.collapseAll, 'click', onCollapseAll);
+		listen(els.expandAll, 'click', onExpandAll);
 		bindDragAndDrop();
 
 		if ('IntersectionObserver' in window) {
 			const observer = new IntersectionObserver(
 				(entries) => {
-					if (entries.some((entry) => entry.isIntersecting) && hasMoreRows()) renderNextBatch();
+					if (entries.some((entry) => entry.isIntersecting) && hasMoreRows()) guarded(renderNextBatch);
 				},
 				{ rootMargin: '0px 0px 600px 0px' },
 			);
@@ -801,6 +924,17 @@
 		});
 	}
 
+	// One <option> per key, named by `labels`.
+	function fillSelect(select, keys, labels) {
+		select.replaceChildren(
+			...keys.map((key) => {
+				const option = el('option', '', labels[key]);
+				option.value = key;
+				return option;
+			}),
+		);
+	}
+
 	function init() {
 		const ids = {
 			chooser: 'chooser',
@@ -833,6 +967,13 @@
 			clearFilters: 'clear-filters',
 			results: 'results',
 			resultCount: 'result-count',
+			groupBy: 'group-by',
+			sortBy: 'sort-by',
+			sortReverse: 'sort-reverse',
+			groupActions: 'group-actions',
+			collapseAll: 'collapse-all',
+			expandAll: 'expand-all',
+			groupNote: 'group-note',
 			chips: 'chips',
 			noResults: 'no-results',
 			noResultsClear: 'no-results-clear',
@@ -842,6 +983,8 @@
 		};
 		for (const [key, id] of Object.entries(ids)) els[key] = $(id);
 		els.viewerTitle.tabIndex = -1;
+		fillSelect(els.groupBy, L.GROUP_KEYS, GROUP_LABELS);
+		fillSelect(els.sortBy, L.SORT_KEYS, SORT_LABELS);
 		state.options.kind = buildOptions(els.kindOptions, 'checkbox', 'kind', KIND_OPTIONS.map(([value, text]) => ({ value, text })));
 		state.options.media = buildOptions(els.mediaOptions, 'checkbox', 'media', MEDIA_OPTIONS.map(([value, text]) => ({ value, text })));
 		bindEvents();

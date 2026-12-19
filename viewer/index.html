@@ -80,12 +80,30 @@
 					<button id="clear-filters" class="button" type="button" disabled>Clear all filters</button>
 				</aside>
 				<div id="results">
-					<p id="result-count" role="status" tabindex="-1"></p>
+					<div id="results-bar">
+						<p id="result-count" role="status" tabindex="-1"></p>
+						<div id="toolbar" role="group" aria-label="Grouping and sorting">
+							<div class="control">
+								<label for="group-by">Group by</label>
+								<select id="group-by"></select>
+							</div>
+							<div class="control">
+								<label for="sort-by">Sort by</label>
+								<select id="sort-by"></select>
+								<button id="sort-reverse" class="button" type="button" aria-pressed="false">Newest first</button>
+							</div>
+							<div id="group-actions" class="control" hidden>
+								<button id="collapse-all" class="button" type="button">Collapse all</button>
+								<button id="expand-all" class="button" type="button">Expand all</button>
+							</div>
+						</div>
+					</div>
 					<ul id="chips" aria-label="Active filters" hidden></ul>
 					<div id="no-results" hidden>
 						<p>No bookmarks match these filters.</p>
 						<button id="no-results-clear" class="button" type="button">Clear all filters</button>
 					</div>
+					<p id="group-note" class="note" hidden>A bookmark in more than one folder is listed under each of them, so group counts can add up to more than the total.</p>
 					<div id="list"></div>
 					<div id="list-end" hidden>
 						<button id="show-more" class="button" type="button">Show more bookmarks</button>
