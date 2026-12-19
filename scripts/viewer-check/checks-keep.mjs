@@ -400,6 +400,25 @@ export function keepChecks(check) {
 		assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file whose save had given up');
 	});
 
+	check('keep: a Forget that gives up waiting does not take its delete back: the stored file is gone once the store is free', async ({ page, files }) => {
+		await chooseFile(page, files.small);
+		await waitForRows(page, 30);
+		await keepIt(page);
+		assert((await storedText(page)) !== null, 'the setup did not store the file');
+		await holdStore(page, 6000); // another connection keeps the store busy, well past the 3 s that Forget waits, so its delete queues behind it
+		const forgot = await page.evaluate(async () => {
+			const start = performance.now();
+			const value = await BookmarkStore.forget();
+			return { ms: performance.now() - start, value: value === undefined ? 'undefined' : value };
+		});
+		assert(forgot.value === 'undefined' && forgot.ms > 1500 && forgot.ms < 4200, `Forget answered ${JSON.stringify(forgot)}, expected nothing after about 3 s`);
+		await page.evaluate(() => window.__released); // the other connection lets go: a delete still waiting runs now
+		await waitForStored(page, null, 'a Forget that timed out');
+		await page.reload();
+		await settleRestore(page);
+		assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file that Forget had removed');
+	});
+
 	check('keep: load and Forget that never get an answer settle in about 3 seconds, as a save does', async ({ page }) => {
 		await breakIndexedDb(page, 'never');
 		await page.reload({ waitUntil: 'domcontentloaded' });

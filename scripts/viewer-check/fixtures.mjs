@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { loadLogic } from '../../test-helpers/load-logic.js';
 import { makeExport } from '../../test-helpers/synthetic-export.js';
 
-const logic = loadLogic();
+export const logic = loadLogic(); // the checks work out what the page should show with logic.js, in Node, not by reading the page back
 
 export const BIG = makeExport({ count: 1000, seed: 1 });
 export const BIG_DATA = logic.loadExport(BIG).data;
@@ -81,7 +81,6 @@ export function authorSortExport() {
 	};
 }
 
-// 120 authors with one post each, for the author list's limit of 50.
 // Posts for the six-line clamp: a long post whose only "zebrafinch" is at its very end (and "aardvark" in its first line),
 // a Japanese post that fills more than six lines in a 320px column but fewer on a wide screen, and one that never does.
 export const CLAMP_IDS = { long: 'c1', tallJapanese: 'c2', shortJapanese: 'c3' };
@@ -103,14 +102,119 @@ function clampExport() {
 	};
 }
 
+// 120 authors for the author list's limit of 50, with unequal numbers of posts (1 to 6), so the order "selected first, then
+// by count" beyond the first 50 can be told from the alphabetical order. The last author, writer119, has the most posts.
+export const AUTHOR_POSTS = Array.from({ length: 120 }, (_, i) => (i % 20 === 19 ? 6 : i % 10 === 7 ? 3 : i % 6 === 0 ? 2 : 1));
+export const AUTHORS_TOTAL = AUTHOR_POSTS.reduce((sum, count) => sum + count, 0);
+export const writerHandle = (i) => `writer${String(i).padStart(3, '0')}`;
 function authorsExport() {
-	const number = (i) => String(i).padStart(3, '0');
+	let position = 0;
+	const bookmarks = AUTHOR_POSTS.flatMap((count, i) =>
+		Array.from({ length: count }, () => {
+			position += 1;
+			return { id: String(9000 + position), position, fullText: `Post ${position}`, tweetBy: { userName: writerHandle(i), fullName: `Writer ${String(i).padStart(3, '0')}` } };
+		}),
+	);
+	return { schemaVersion: 1, complete: true, exportedAt: '2026-12-20T09:30:00.000Z', folders: [], bookmarks };
+}
+
+export const AUTHORS_DATA = logic.loadExport(authorsExport()).data;
+
+// A bookmark whose folder id (404) is in no folder of the file, next to one in a listed folder, one in no folder, and one with
+// no folder list at all: the row shows the id for the folder it cannot name.
+function folderGapExport() {
+	const by = { userName: 'gap', fullName: 'Gap Person' };
+	const post = (id, position, fullText, more = {}) => ({ id, position, fullText, tweetBy: by, ...more });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [{ id: '601', name: 'Listed folder' }],
+		bookmarks: [post('f1', 0, 'In a listed folder', { folderIds: ['601'] }), post('f2', 1, 'In a folder the file does not list', { folderIds: ['404'] }), post('f3', 2, 'In both', { folderIds: ['601', '404'] }), post('f4', 3, 'In none', { folderIds: [] }), post('f5', 4, 'No folder list')],
+	};
+}
+
+// Sixty posts with one long post far down the list (its row starts beyond four screens), so its six-line clamp is measured only
+// when the list is scrolled to it; and a file of two short posts, one of which is very wide letters, for text at a large size.
+export const CLAMP_FAR_ID = 'far-long';
+function clampFarExport() {
+	const by = { userName: 'far', fullName: 'Far Person' };
+	const filler = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of a long post that keeps going for a while.`).join('\n');
+	const post = (id, position, fullText) => ({ id, position, fullText, tweetBy: by, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en' });
 	return {
 		schemaVersion: 1,
 		complete: true,
 		exportedAt: '2026-12-20T09:30:00.000Z',
 		folders: [],
-		bookmarks: Array.from({ length: 120 }, (_, i) => ({ id: String(9000 + i), position: i, fullText: `Post ${i}`, tweetBy: { userName: `writer${number(i)}`, fullName: `Writer ${number(i)}` } })),
+		bookmarks: Array.from({ length: 60 }, (_, i) => post(i === 45 ? CLAMP_FAR_ID : `far-${i}`, i, i === 45 ? filler : `A short post, number ${i}.`)),
+	};
+}
+export const CLAMP_WIDE_IDS = { wide: 'w1', plain: 'w2' };
+function clampWideExport() {
+	const by = { userName: 'wide', fullName: 'Wide Person' };
+	const post = (id, position, fullText) => ({ id, position, fullText, tweetBy: by, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en' });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [post(CLAMP_WIDE_IDS.wide, 0, 'W'.repeat(30)), post(CLAMP_WIDE_IDS.plain, 1, 'A short post.')],
+	};
+}
+
+// Folder "Hundred" holds exactly 100 bookmarks (one batch) and "Sixty" 60 (groups list the biggest first), so the first batch ends where the first group does.
+export const EXACT = { first: 'Hundred', second: 'Sixty', firstCount: 100, secondCount: 60 };
+export const EXACT_DATA = () => logic.loadExport(exactExport()).data;
+function exactExport() {
+	const by = { userName: 'exact', fullName: 'Exact Person' };
+	const folders = [{ id: '701', name: EXACT.first }, { id: '702', name: EXACT.second }];
+	const bookmarks = [
+		...Array.from({ length: EXACT.firstCount }, (_, i) => ({ id: `e${i}`, position: i, fullText: `In the first folder ${i}`, tweetBy: by, folderIds: ['701'] })),
+		...Array.from({ length: EXACT.secondCount }, (_, i) => ({ id: `m${i}`, position: EXACT.firstCount + i, fullText: `In the second folder ${i}`, tweetBy: by, folderIds: ['702'] })),
+	];
+	return { schemaVersion: 1, complete: true, exportedAt: '2026-12-20T09:30:00.000Z', folders, bookmarks };
+}
+
+// ---- the scale files ----------------------------------------------------------------------------------------------
+
+export const SCALE_COUNT = 5000;
+const SCALE_AUTHORS = 6000;
+
+// 5,000 bookmarks: makeExport's own variety (long posts up to 20,000 characters, hostile strings, quotes, reposts, missing
+// fields), with the authors spread over thousands of names in an uneven way (some write many posts, most one or two), so
+// grouping by author gives thousands of groups of different sizes.
+function scaleExport() {
+	const exported = makeExport({ count: SCALE_COUNT, seed: 7 });
+	const authorAt = (n) => {
+		const scrambled = (Math.imul(n + 1, 2654435761) >>> 0) / 4294967296; // 0 to 1, the same for the same n
+		return Math.floor(SCALE_AUTHORS * scrambled ** 2); // squared: low numbers come up far more often
+	};
+	const rename = (post, n) => {
+		const author = authorAt(n);
+		post.tweetBy = { ...post.tweetBy, id: String(50000 + author), userName: `scale${author}`, fullName: `Scale Author ${author}` };
+	};
+	exported.bookmarks.forEach((bookmark, i) => {
+		rename(bookmark, 2 * i);
+		if (bookmark.retweetedTweet) rename(bookmark.retweetedTweet, 2 * i + 1);
+	});
+	return exported;
+}
+
+export const SCALE = scaleExport();
+export const SCALE_DATA = logic.loadExport(SCALE).data;
+
+// The text of a post that makes a naive link finder slow: thousands of "https://[" that never make an address.
+export const PATHOLOGICAL_TEXT = 'https://['.repeat(5000) + ')';
+export const PATHOLOGICAL_ID = 'p1';
+function pathologicalExport() {
+	const by = { userName: 'slow', fullName: 'Slow Person' };
+	const post = (id, position, fullText) => ({ id, position, fullText, tweetBy: by, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en' });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [post(PATHOLOGICAL_ID, 0, PATHOLOGICAL_TEXT), post('p2', 1, 'Next to it: https://example.com/fine and more.')],
 	};
 }
 
@@ -131,6 +235,12 @@ export function writeFiles(dir) {
 		authors: write('authors.json', authorsExport()),
 		clamp: write('clamp.json', clampExport()),
 		authorSort: write('author-sort.json', authorSortExport()),
+		folderGap: write('folder-gap.json', folderGapExport()),
+		clampFar: write('clamp-far.json', clampFarExport()),
+		clampWide: write('clamp-wide.json', clampWideExport()),
+		exact: write('exact.json', exactExport()),
+		scale: write('scale.json', SCALE),
+		pathological: write('pathological.json', pathologicalExport()),
 		partial: write('partial.json', partial),
 		newer: write('newer.json', { ...makeExport({ count: 30, seed: 4 }), schemaVersion: 2 }),
 		invalidJson: write('broken.json', '{"bookmarks": [ {"id": "1", '),

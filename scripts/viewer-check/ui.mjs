@@ -8,6 +8,12 @@ export const rowCount = (page) => page.locator(ROWS).count();
 export const visible = (page, selector) => page.locator(selector).isVisible();
 export const text = (page, selector) => page.locator(selector).innerText();
 
+// A new window size; media-query listeners run with the next frame, before it is painted, so this waits for two.
+export async function resize(page, width, height = 900) {
+	await page.setViewportSize({ width, height });
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
 export async function chooseFile(page, path) {
 	await page.setInputFiles('#file-input', path);
 }

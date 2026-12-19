@@ -372,8 +372,11 @@ mark {
 	border-color: var(--muted);
 }
 
+/* In Chromium a date field matches :focus-visible (from the keyboard and from a click, in its day, month and year parts), so the
+   rule at the top of this file already rings it and this one repeats it. It stays for browsers where a date field may not count
+   as a field that takes typed input; they were not available to try, and a second identical outline costs nothing. */
 #filters input[type='date']:focus {
-	outline: 2px solid var(--accent); /* focus sits in the day, month or year inside, which :focus-visible does not see */
+	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }
 

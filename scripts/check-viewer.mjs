@@ -4,7 +4,8 @@
 // (it needs a browser). Playwright is pre-installed on the machine, not a dependency of this project.
 // The helpers are in scripts/viewer-check/: browser.mjs (server, Chromium, network rule), fixtures.mjs (the synthetic files),
 // expectations.mjs (what the page should show, worked out in Node), ui.mjs and storage.mjs (driving and reading the page),
-// measure.mjs (contrast, focus rings, target sizes and overflow, worked out in the page).
+// measure.mjs (contrast, focus rings, target sizes and overflow, worked out in the page), timing.mjs (how long the page takes
+// for a change, worked out in the page). A check may call note(text) to print what it measured under its result line.
 // The checks themselves are in scripts/viewer-check/checks-*.mjs by topic, each registered here in order.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ import { keepChecks } from './viewer-check/checks-keep.mjs';
 import { phoneChecks } from './viewer-check/checks-phone.mjs';
 import { accessChecks } from './viewer-check/checks-access.mjs';
 import { clampChecks } from './viewer-check/checks-clamp.mjs';
+import { scaleChecks } from './viewer-check/checks-scale.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
@@ -36,6 +38,7 @@ keepChecks(check);
 phoneChecks(check);
 accessChecks(check);
 clampChecks(check);
+scaleChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 
@@ -60,11 +63,13 @@ try {
 		const prepared = await preparePage(browser, origin);
 		const { context, page, problems, blocked, ownRequests } = prepared;
 		let error = null;
+		const notes = []; // what a check measured, printed under its result line
+		const note = (line) => notes.push(line);
 		try {
 			await withTimeout(
 				(async () => {
 					await page.goto(via === 'file' ? fileBase + 'index.html' : origin + '/');
-					await run({ page, files, blocked, ownRequests, origin, problems });
+					await run({ page, files, blocked, ownRequests, origin, problems, note });
 				})(),
 				CHECK_TIMEOUT_MS,
 			);
@@ -79,6 +84,7 @@ try {
 		} else {
 			console.log(`PASS ${name}`);
 		}
+		for (const line of notes) console.log(`     measured: ${line}`);
 	}
 } finally {
 	await browser?.close();

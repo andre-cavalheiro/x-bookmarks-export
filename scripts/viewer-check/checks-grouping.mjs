@@ -1,5 +1,5 @@
 // Checks for grouping, sorting and collapsing groups.
-import { BIG_DATA, SMALL_DATA, authorSortExport, groupsExport } from './fixtures.mjs';
+import { BIG_DATA, SMALL_DATA, EXACT, EXACT_DATA, authorSortExport, groupsExport } from './fixtures.mjs';
 import { logic, assert, number, filtersWith, expectedFor, GROUP_LABELS, SORT_LABELS, DIRECTION_LABELS, FOLDER_NOTE, BATCH, expectedGroups, expectedBatch } from './expectations.mjs';
 import { ROWS, rowCount, visible, text, chooseFile, waitForRows, waitForResultLine, rowIds, optionRows, FACET_GROUPS, chipNames, assertFocus, loadBig, listShape, assertShape, assertListIs, loadAllRows, setGroup, setSort, groupHeader, assertUngrouped } from './ui.mjs';
 
@@ -179,11 +179,11 @@ export function groupingChecks(check) {
 				await page.keyboard.press('Enter');
 				assert((await heading.getAttribute('aria-expanded')) === 'false' && (await listShape(page))[0].ids.length === 0, 'Enter did not collapse the group');
 				assert(await heading.evaluate((node) => node === document.activeElement), 'focus left the header after Enter');
-				await assertListIs(page, expectedBatch(groups, { collapsed: new Set([groups[0].key]) }), 'after Enter'); // the closed group leaves room, and the observer fills it: wait for that before the next key, or it can arrive after the group was opened again
-				await page.keyboard.press('Space');
+				await page.keyboard.press('Space'); // at once: the closed group left room and the observer may be about to fill it, but the page reads where the list end is now, so no batch is added once the group is open again
 				assert((await heading.getAttribute('aria-expanded')) === 'true', 'Space did not expand the group');
 				assert(await heading.evaluate((node) => node === document.activeElement), 'focus left the header after Space');
-				await assertListIs(page, expectedBatch(groups), 'after Enter and Space');
+				await page.waitForTimeout(400); // a batch that should not come would be here by now
+				assertShape(await listShape(page), expectedBatch(groups), 'after Enter and Space');
 
 				await page.click('#collapse-all'); // every group is a header, none has rows, and no "more" is offered
 				await assertListIs(page, expectedBatch(groups, { collapsed: new Set(groups.map((g) => g.key)) }), 'Collapse all');
@@ -265,6 +265,33 @@ export function groupingChecks(check) {
 		assert((await toggle.getAttribute('aria-expanded')) === 'true' && (await toggle.textContent()) === 'Show less', 'the text opened in a later group was closed'); // textContent: the row is now below the screen, where its text is not rendered
 		await loadAllRows(page); // the batching carries on from where it was: every row once, none lost
 		assertShape(await listShape(page), expectedBatch(groups, { budget: Infinity }), 'every row after the small group was opened in place');
+	});
+
+	check('expanding a group of exactly one batch puts its rows in place too: the group after it, its rows and the batching are left alone', async ({ page, files }) => {
+		await chooseFile(page, files.exact);
+		await waitForRows(page, BATCH);
+		await setGroup(page, 'folder');
+		const groups = expectedGroups({ group: 'folder', data: EXACT_DATA() });
+		assert(groups[0].count === EXACT.firstCount && groups[0].count === BATCH && groups[1].count === EXACT.secondCount, `the folder groups are ${groups.map((g) => `${g.label} ${g.count}`)}`);
+		assertShape(await listShape(page), expectedBatch(groups), 'folders, first batch: all of the first group'); // the first batch ends where the first group does
+
+		await groupHeader(page, 0).click(); // the first group is closed: the observer fills the room with the next group's rows
+		await assertListIs(page, expectedBatch(groups, { collapsed: new Set([groups[0].key]) }), 'the first group closed');
+		const row = page.locator(`${ROWS}[data-id="${groups[1].ids[5]}"]`);
+		await row.evaluate((node) => {
+			node.dataset.kept = 'same element';
+			node.closest('.group').dataset.kept = 'same section';
+		});
+		const before = await listShape(page);
+		await groupHeader(page, 0).click(); // opened again: its 100 rows come back where they were
+		await page.waitForTimeout(300); // a batch the page should not add would arrive by now
+		const after = await listShape(page);
+		assert(after[0].expanded === 'true' && JSON.stringify(after[0].ids) === JSON.stringify(groups[0].ids), `the rows of the first group are ${JSON.stringify(after[0].ids).slice(0, 120)}`);
+		assert(JSON.stringify(after.slice(1)) === JSON.stringify(before.slice(1)), 'the group after it was redrawn: its rows are not the ones that were there');
+		const kept = await row.evaluate((node) => ({ row: node.dataset.kept, section: node.closest('.group').dataset.kept }));
+		assert(kept.row === 'same element' && kept.section === 'same section', `the later row or section is a new element: ${JSON.stringify(kept)}`);
+		await loadAllRows(page);
+		assertShape(await listShape(page), expectedBatch(groups, { budget: Infinity }), 'every row after the group was opened in place');
 	});
 
 	check('grouping works with filters: header counts follow them; changing the grouping keeps filters, chips, sort; changing a filter keeps grouping and sort', async ({ page, files }) => {

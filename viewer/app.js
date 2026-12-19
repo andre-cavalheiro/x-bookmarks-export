@@ -9,7 +9,7 @@
 	const Store = globalThis.BookmarkStore; // undefined when store.js did not load: then there is nothing to keep a file in
 	const BATCH_SIZE = 100; // rows added to the list at a time
 	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
-	const CLAMP_CANDIDATE_LENGTH = 40; // shorter texts with few line breaks cannot fill six lines, even in wide glyphs at 320px
+	const LIST_END_REACH = 600; // the next batch is loaded when the end of the list is within this many pixels of the screen
 	const CLAMP_REACH = '100% 0px 300% 0px'; // rows within a screen above or three below get their clamp measured
 	const RESIZE_DELAY_MS = 150; // how long the list's width must stay put before the clamps are measured again
 	const NARROW = window.matchMedia('(max-width: 880px)'); // as in styles.css: the filter panel folds behind "Filters"
@@ -264,10 +264,10 @@
 		els.chooser.hidden = true;
 		els.viewer.hidden = false;
 		renderHeader();
-		buildPanel();
+		const facets = buildPanel();
 		Object.assign(state, defaultArrangement());
 		state.filtersOpen = false;
-		refreshResults();
+		refreshResults(facets); // the filters are still the empty ones that buildPanel counted for: the facets are not counted again
 		window.scrollTo(0, 0);
 		els.viewerTitle.focus({ preventScroll: true });
 	}
@@ -407,6 +407,12 @@
 	}
 
 	const hasMoreRows = () => state.cursor.group < state.groups.length;
+
+	// Whether the end of the list is within reach of the screen, from where it is on the page now.
+	function listEndIsNear() {
+		const box = els.listEnd.getBoundingClientRect();
+		return box.bottom >= 0 && box.top <= window.innerHeight + LIST_END_REACH;
+	}
 
 	// Adds up to BATCH_SIZE rows, opening group sections as it reaches them. A group the user closed gets its header and
 	// no rows, and costs nothing from the batch, so every group is reached.
@@ -569,21 +575,21 @@
 		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
 	}
 
-	// The post text, clamped to six lines when it may be longer, with a "Show more" toggle that stays hidden until
-	// measureClamps finds the text really overflows.
+	// The post text, clamped to six lines, with a "Show more" toggle that stays hidden until measureClamps finds the text really
+	// overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters, the width
+	// of the column and the size of the text, so no length can say a text fits.
 	function renderText(text, className) {
 		const body = el('div', className);
 		const paragraph = el('p', 'post-text');
 		appendLinkified(paragraph, text);
 		body.append(paragraph);
-		const lineBreaks = text.split('\n').length - 1;
-		if (text.length > CLAMP_CANDIDATE_LENGTH || lineBreaks >= 5) {
+		if (text !== '') {
 			paragraph.classList.add('clamped');
 			const toggle = el('button', 'text-toggle', 'Show more');
 			toggle.type = 'button';
 			toggle.hidden = true;
 			toggle.setAttribute('aria-expanded', 'false');
-			toggle.addEventListener('click', onToggleText);
+			listen(toggle, 'click', onToggleText);
 			body.append(toggle);
 		}
 		return body;
@@ -635,7 +641,9 @@
 	}
 
 	// Measures the texts of `rows` not yet measured at the list's current width. Every text is clamped first, then all are
-	// read, then all are set: the page is laid out once for the lot, not once per text.
+	// read, then all are set: the page is laid out once for the lot, not once for each text. A text with no layout at all (a
+	// clamped text is never empty, so its height is 0 only when it is not laid out: hidden, or not shown yet) is skipped, with
+	// nothing recorded for it, so that it is measured when it comes near again; it must not be taken for a text that fits.
 	function measureClamps(rows) {
 		const width = String(els.list.clientWidth);
 		const paragraphs = rows
@@ -644,10 +652,12 @@
 			.filter((paragraph) => paragraph.dataset.clampWidth !== width);
 		for (const paragraph of paragraphs) paragraph.classList.add('clamped'); // measured clamped, whatever is shown now
 		const found = paragraphs.map((paragraph) => {
+			if (paragraph.clientHeight === 0) return null;
 			const overflows = paragraph.scrollHeight > paragraph.clientHeight + 2;
-			return { overflows, hiddenMatch: overflows && hasHiddenMatch(paragraph) };
+			return { overflows, hiddenMatch: overflows && allMatchesHidden(paragraph) };
 		});
 		paragraphs.forEach((paragraph, i) => {
+			if (found[i] === null) return;
 			paragraph.dataset.clampWidth = width;
 			const toggle = paragraph.nextElementSibling;
 			const { overflows, hiddenMatch } = found[i];
@@ -656,12 +666,14 @@
 		});
 	}
 
-	// Whether a search match in a clamped text lies below its sixth line.
-	function hasHiddenMatch(paragraph) {
+	// Whether the text has search matches and every one of them lies below its sixth line. A text is opened for a match only
+	// when that is so: while some match is in the six lines shown, the reader can see one already.
+	function allMatchesHidden(paragraph) {
 		const marks = paragraph.querySelectorAll('mark');
 		if (marks.length === 0) return false;
 		const bottom = paragraph.getBoundingClientRect().top + paragraph.clientHeight;
-		return [...marks].some((mark) => mark.getBoundingClientRect().bottom > bottom + 1);
+		// A match is below when its first line is: one that starts on line six and runs on is seen. One with no box counts as seen.
+		return [...marks].every((mark) => (mark.getClientRects()[0]?.bottom ?? -Infinity) > bottom + 1);
 	}
 
 	// Opens or closes a text with a toggle. A text whose toggle is hidden fits, so it is never clamped.
@@ -755,6 +767,14 @@
 	const labelOf = (table, value) => table.find(([key]) => key === value)?.[1] ?? value;
 	const collapseSpaces = (value) => value.trim().replace(/\s+/g, ' ');
 	const validDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) && L.formatUtcDate(value) !== '' ? value : null);
+
+	// The day a date field holds, or null when it holds none. The field lets a fifth digit be typed into the year; the filter
+	// only reads four, so such a year is brought back to 9999, in the field too: it never shows a value the filter ignores.
+	function dayOf(input) {
+		const clamped = input.value.replace(/^\d{5,}(?=-)/, '9999');
+		if (clamped !== input.value) input.value = clamped;
+		return validDay(input.value);
+	}
 	const folderLabel = (id) => (id === 'none' ? 'No folder' : (state.folderNames.get(id) ?? id));
 	const authorLabel = (handle) => state.authorNames.get(handle) || `@${handle}`;
 
@@ -794,7 +814,8 @@
 		}
 	}
 
-	// Resets the filters and builds the parts of the panel that depend on the file: folders, languages and authors.
+	// Resets the filters and builds the parts of the panel that depend on the file: folders, languages and authors. Returns
+	// the facet counts for the (empty) filters, which it counted to build them.
 	function buildPanel() {
 		const { items, folders } = state.data;
 		clearTimeout(state.searchTimer);
@@ -824,6 +845,7 @@
 		state.authorText = new Map(facets.authors.map((author) => [author.handle, L.normalize(`${author.name} ${author.handle}`)]));
 		state.authorOptions = new Map();
 		els.authorOptions.replaceChildren();
+		return facets;
 	}
 
 	// The text boxes, dates and "Has links" follow state.filters. Used after a chip or "Clear all" changed the filters, never
@@ -837,8 +859,9 @@
 	}
 
 	// The authors that match the finder, the selected ones first, then by count; at most MAX_AUTHORS, with a note when more
-	// match. While focus is inside the list nothing is rebuilt (the box being ticked keeps its focus and its place);
-	// only counts and ticks are updated.
+	// match. A selected author is always listed, at the top, even when the finder no longer matches its name: the filter and its
+	// chip stay, and so does the box that undoes it. While focus is inside the list nothing is rebuilt (the box being ticked
+	// keeps its focus and its place); only counts and ticks are updated.
 	function renderAuthors() {
 		const { authors } = state.facets;
 		const selected = new Set(state.filters.authors);
@@ -852,7 +875,9 @@
 		}
 		const words = L.searchWords(els.authorFind.value);
 		const matching = authors.filter((author) => words.every((word) => state.authorText.get(author.handle).includes(word)));
-		const shown = [...matching.filter((author) => selected.has(author.handle)), ...matching.filter((author) => !selected.has(author.handle))].slice(0, MAX_AUTHORS);
+		const pinned = authors.filter((author) => selected.has(author.handle));
+		const others = matching.filter((author) => !selected.has(author.handle));
+		const shown = [...pinned, ...others.slice(0, Math.max(0, MAX_AUTHORS - pinned.length))];
 		state.authorOptions = new Map();
 		els.authorOptions.replaceChildren(
 			...shown.map((author) => {
@@ -864,7 +889,7 @@
 				return option.row;
 			}),
 		);
-		const hidden = matching.length - shown.length;
+		const hidden = others.length - (shown.length - pinned.length);
 		els.authorNote.hidden = matching.length > 0 && hidden === 0;
 		els.authorNote.textContent = matching.length > 0 ? `${NUMBER.format(hidden)} more, keep typing to narrow` : words.length > 0 ? 'No authors match.' : 'No authors in this file.';
 	}
@@ -935,12 +960,13 @@
 		els.chips.replaceChildren(...rows);
 	}
 
-	// Applies state.filters everywhere: the list, the result line, the chips, and the counts in the panel.
-	function refreshResults() {
+	// Applies state.filters everywhere: the list, the result line, the chips, and the counts in the panel. `facets` are the
+	// counts for these filters when the caller already has them.
+	function refreshResults(facets = L.facetCounts(state.data.items, state.filters)) {
 		const { items } = state.data;
 		state.words = L.searchWords(state.filters.search);
 		state.filtered = L.applyFilters(items, state.filters);
-		state.facets = L.facetCounts(items, state.filters);
+		state.facets = facets;
 		state.chips = activeChips();
 		updatePanel();
 		renderResultBar();
@@ -1011,9 +1037,9 @@
 		} else if (input === els.hasLinks) {
 			filters.hasLinks = input.checked;
 		} else if (input === els.dateFrom) {
-			filters.from = validDay(input.value);
+			filters.from = dayOf(input);
 		} else if (input === els.dateTo) {
-			filters.to = validDay(input.value);
+			filters.to = dayOf(input);
 		} else {
 			return;
 		}
@@ -1111,11 +1137,13 @@
 		bindDragAndDrop();
 
 		if ('IntersectionObserver' in window) {
+			// Where the list end is is read now, not taken from the entry: the entry can be a frame old, and a click or a key repeat
+			// that closed or opened a group in that frame has moved the end far away, so it would add a batch nobody asked for.
 			const observer = new IntersectionObserver(
-				(entries) => {
-					if (entries.some((entry) => entry.isIntersecting) && hasMoreRows()) guarded(renderNextBatch);
+				() => {
+					if (hasMoreRows() && listEndIsNear()) guarded(renderNextBatch);
 				},
-				{ rootMargin: '0px 0px 600px 0px' },
+				{ rootMargin: `0px 0px ${LIST_END_REACH}px 0px` },
 			);
 			observer.observe(els.listEnd);
 			state.clamps.observer = new IntersectionObserver((entries) => guarded(() => onRowsNear(entries)), { rootMargin: CLAMP_REACH });

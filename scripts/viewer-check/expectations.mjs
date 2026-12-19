@@ -1,9 +1,8 @@
 // What the page should show, worked out here in Node from logic.js on the same synthetic exports (never by reading the
 // page back), and the plain assertion the checks use.
-import { loadLogic } from '../../test-helpers/load-logic.js';
-import { BIG_DATA, SMALL_DATA } from './fixtures.mjs';
+import { logic, BIG_DATA, SMALL_DATA } from './fixtures.mjs';
 
-export const logic = loadLogic(); // the checks work out what the page should show with logic.js, in Node, not by reading the page back
+export { logic }; // the checks work out what the page should show with logic.js, in Node, not by reading the page back
 
 export function assert(condition, message) {
 	if (!condition) throw new Error(message);

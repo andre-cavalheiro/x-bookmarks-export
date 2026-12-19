@@ -1,17 +1,11 @@
 // Checks for phones and narrow windows: the "Filters" button and the panel behind it, no sideways scrolling, the header
 // summary wrapping between its parts, and touch targets of at least 44px.
-import { assert } from './expectations.mjs';
-import { ROWS, visible, text, chooseFile, waitForRows, waitForResultLine, loadBig, setGroup } from './ui.mjs';
+import { assert, filtersWith } from './expectations.mjs';
+import { ROWS, text, chooseFile, waitForRows, waitForResultLine, loadBig, setGroup, resize, assertResults, assertFocus, chipNames } from './ui.mjs';
 import { keepIt } from './storage.mjs';
 import { installMeasure } from './measure.mjs';
 
 const BREAKPOINT = 880; // at this width and below the filter panel sits behind the "Filters" button
-
-// A new window size; media-query listeners run with the next frame, before it is painted.
-async function resize(page, width, height = 900) {
-	await page.setViewportSize({ width, height });
-	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-}
 
 async function openExample(page) {
 	await page.click('#example');
@@ -102,6 +96,43 @@ export function phoneChecks(check) {
 		await page.click('#filters-toggle');
 		await wideShowsPanel(1000);
 		await narrowShows(390, true);
+	});
+
+	check('phone: with the panel folded away the filters show as chips that can be removed, "Clear all" works, and another file opens with the panel folded', async ({ page, files }) => {
+		await resize(page, 390, 844);
+		await loadBig(page, files);
+		await page.click('#filters-toggle');
+		await page.locator('#kind-options input[value="reply"]').check();
+		await page.locator('#media-options input[value="photo"]').check();
+		await page.fill('#search', 'cafe');
+		const all = filtersWith({ search: 'cafe', kinds: ['reply'], media: ['photo'] });
+		await assertResults(page, all);
+		await page.click('#filters-toggle'); // fold the panel away with three filters set
+		let ui = await panelState(page);
+		assert(ui.panelHidden && !ui.panelShown && ui.expanded === 'false' && ui.label === 'Filters (3)', `with the panel folded the button is ${JSON.stringify({ hidden: ui.panelHidden, label: ui.label })}`);
+		assert((await chipNames(page)).join('|') === 'Remove filter: Search cafe|Remove filter: Type Replies|Remove filter: Media Photo', `the chips are ${await chipNames(page)}`);
+		const reachable = await page.evaluate(() => [...document.querySelectorAll('#chips button')].map((button) => button.checkVisibility() && button.getBoundingClientRect().height >= 43.5));
+		assert(reachable.length === 4 && reachable.every(Boolean), `the chips and "Clear all" are not all shown and 44px tall: ${JSON.stringify(reachable)}`);
+
+		await page.locator('#chips .filter-chip').first().click(); // removes the search while the panel is folded
+		await assertResults(page, filtersWith({ kinds: ['reply'], media: ['photo'] }));
+		ui = await panelState(page);
+		assert(ui.panelHidden && ui.label === 'Filters (2)' && (await page.inputValue('#search')) === '', `after removing a chip the panel is ${ui.panelHidden ? 'folded' : 'open'}, the button reads "${ui.label}", the search box holds "${await page.inputValue('#search')}"`);
+		await assertFocus(page, '#chips .filter-chip >> nth=0', 'removing a chip while the panel is folded');
+
+		await page.click('#chips-clear'); // and "Clear all" from the chip row
+		await assertResults(page, filtersWith());
+		ui = await panelState(page);
+		assert(ui.panelHidden && ui.label === 'Filters' && !(await page.locator('#kind-options input[value="reply"]').isChecked()), `after "Clear all" the panel is ${ui.panelHidden ? 'folded' : 'open'}, the button reads "${ui.label}"`);
+		await assertFocus(page, '#result-count', 'clearing all filters while the panel is folded');
+
+		await page.click('#filters-toggle'); // another file with the panel open: the new file starts with it folded
+		assert((await panelState(page)).expanded === 'true', 'the panel did not open');
+		await page.click('#open-another');
+		await chooseFile(page, files.small);
+		await waitForRows(page, 30);
+		ui = await panelState(page);
+		assert(ui.panelHidden && !ui.panelShown && ui.expanded === 'false' && ui.label === 'Filters', `the new file shows the panel ${JSON.stringify({ hidden: ui.panelHidden, expanded: ui.expanded, label: ui.label })}, expected it folded`);
 	});
 
 	check('phone: no sideways scrolling at 320, 390 and 880px; the header summary wraps between its parts, never inside one', async ({ page, files }) => {

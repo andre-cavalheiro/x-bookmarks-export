@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { VIEWER_DIR } from './browser.mjs';
-import { BIG, BIG_DATA, SMALL_DATA } from './fixtures.mjs';
-import { logic, assert, filtersWith, fold, handleOf, postTime, sameList, expectedFor } from './expectations.mjs';
+import { BIG, BIG_DATA, SMALL_DATA, AUTHORS_DATA, AUTHORS_TOTAL, writerHandle } from './fixtures.mjs';
+import { logic, assert, number, filtersWith, fold, handleOf, postTime, sameList, expectedFor } from './expectations.mjs';
 import { ROWS, rowCount, visible, text, chooseFile, waitForRows, waitForResultLine, rowIds, optionRows, FACET_GROUPS, assertResults, assertControls, chipNames, assertFocus, loadBig, assertFailureHandled, breakLogic, assertWorksAgain } from './ui.mjs';
 
 export function filterChecks(check) {
@@ -267,6 +267,57 @@ export function filterChecks(check) {
 		assert((await chipNames(page)).includes('Remove filter: Posted to 31 Dec 2024'), `chips: ${await chipNames(page)}`);
 	});
 
+	check('a year of more than four digits in a date field is brought back to 9999, so the field never shows a value the filter ignores', async ({ page, files }) => {
+		await loadBig(page, files);
+		// What the browser's own year part leaves in the field after a fifth digit, as the field changes: { typed, shown } are the
+		// value the field held when the change event began and the value it holds when the page was done with the event.
+		const set = (id, value) =>
+			page.evaluate(
+				([field, wanted]) => {
+					const input = document.getElementById(field);
+					input.value = wanted;
+					const typed = input.value;
+					input.dispatchEvent(new Event('input', { bubbles: true }));
+					input.dispatchEvent(new Event('change', { bubbles: true }));
+					return { typed, shown: input.value };
+				},
+				[id, value],
+			);
+		const first = await set('date-from', '12345-06-07');
+		assert(first.typed === '12345-06-07', `this browser does not keep a five-digit year in a date field (it kept "${first.typed}"), so the check cannot make the case`);
+		let shown = await page.inputValue('#date-from');
+		assert(shown === '9999-06-07' && first.shown === shown, `the "from" field reads "${shown}" after a five-digit year, expected 9999-06-07: the year brought back to 9999, the month and day kept`);
+		await assertResults(page, filtersWith({ from: '9999-06-07' }));
+		await assertControls(page, filtersWith({ from: '9999-06-07' }));
+		assert((await chipNames(page)).join('|') === 'Remove filter: Posted from 7 Jun 9999', `chips: ${await chipNames(page)}`);
+		await set('date-from', '');
+		const last = await set('date-to', '275760-09-13'); // the latest date the field can hold
+		assert(last.typed === '275760-09-13', `the field kept "${last.typed}" instead of a six-digit year`);
+		shown = await page.inputValue('#date-to');
+		assert(shown === '9999-09-13', `the "to" field reads "${shown}" after a six-digit year, expected 9999-09-13`);
+		await assertResults(page, filtersWith({ to: '9999-09-13' }));
+		await assertControls(page, filtersWith({ to: '9999-09-13' }));
+		await set('date-to', '2024-02-30'); // not a day at all: the field empties itself, and the filter is empty too
+		await assertResults(page, filtersWith());
+		await assertControls(page, filtersWith());
+	});
+
+	check('a folder id that the file does not list is shown as the id: on the row, in the panel, in the chip and as a group', async ({ page, files }) => {
+		await chooseFile(page, files.folderGap);
+		await waitForRows(page, 5);
+		const chips = await page.$$eval('#list .bookmark', (rows) => Object.fromEntries(rows.map((row) => [row.dataset.id, [...row.querySelectorAll('.folder-chip')].map((chip) => chip.textContent)])));
+		assert(JSON.stringify(chips) === JSON.stringify({ f1: ['Listed folder'], f2: ['404'], f3: ['Listed folder', '404'], f4: [], f5: [] }), `the folder chips on the rows are ${JSON.stringify(chips)}`);
+		const options = await optionRows(page, 'folder');
+		assert(JSON.stringify(options.map((option) => [option.value, option.label, option.count])) === JSON.stringify([['', 'All', null], ['601', 'Listed folder', '2'], ['404', '404', '2'], ['none', 'No folder', '2']]), `the folder options are ${JSON.stringify(options.map((option) => [option.value, option.label, option.count]))}`);
+		await page.locator('#folder-options input[value="404"]').check();
+		await waitForResultLine(page, 2, 5);
+		assert((await chipNames(page)).join('|') === 'Remove filter: Folder 404' && (await rowIds(page)).join() === 'f2,f3', `choosing the folder gives chips ${await chipNames(page)} and rows ${await rowIds(page)}`);
+		await page.locator('#folder-options input[value=""]').check();
+		await page.selectOption('#group-by', 'folder');
+		const labels = await page.$$eval('#list h2 .group-label', (nodes) => nodes.map((node) => node.textContent));
+		assert(JSON.stringify(labels) === JSON.stringify(['404', 'Listed folder', 'No folder']), `grouped by folder the groups are ${JSON.stringify(labels)}`);
+	});
+
 	check('every active filter has a chip; removing a chip removes only that filter and restores the results', async ({ page, files }) => {
 		await loadBig(page, files);
 		const folder = BIG.folders[0];
@@ -388,36 +439,72 @@ export function filterChecks(check) {
 		assert(await visible(page, '#no-results'), 'choosing an empty option did not show the "no results" message');
 	});
 
-	check('author finder: 50 at most with a note, narrows as you type, selected first; focus stays', async ({ page, files }) => {
+	check('author finder: 50 at most with a note, the most bookmarks first, narrows as you type, selected first; focus stays', async ({ page, files }) => {
 		await chooseFile(page, files.authors);
 		await waitForRows(page, 100);
-		await waitForResultLine(page, 120, 120);
-		assert((await page.locator('#author-options input').count()) === 50, `${await page.locator('#author-options input').count()} authors listed, expected 50`);
+		await waitForResultLine(page, AUTHORS_TOTAL, AUTHORS_TOTAL);
+		const order = logic.facetCounts(AUTHORS_DATA.items, filtersWith()).authors; // by number of bookmarks, then by name: what the list is meant to follow
+		const listed = () => page.locator('#author-options input').evaluateAll((nodes) => nodes.map((node) => node.value));
+		assert((await listed()).length === 50, `${(await listed()).length} authors listed, expected 50`);
 		assert((await text(page, '#author-note')) === '70 more, keep typing to narrow', `note reads "${await text(page, '#author-note')}"`);
+		const wanted = order.slice(0, 50).map((author) => author.handle);
+		const alphabetical = Array.from({ length: 50 }, (_, i) => writerHandle(i));
+		assert(JSON.stringify(wanted) !== JSON.stringify(alphabetical) && wanted.includes(writerHandle(119)) && !alphabetical.includes(writerHandle(119)), 'the file does not give a most-bookmarks order that differs from the alphabetical one beyond the first 50 authors');
+		assert(JSON.stringify(await listed()) === JSON.stringify(wanted), `the 50 listed are ${JSON.stringify((await listed()).slice(0, 12))}..., expected the 50 with the most bookmarks, most first: ${JSON.stringify(wanted.slice(0, 12))}...`);
 		await page.locator('#author-find').click();
 		await page.keyboard.type('writer11');
-		const narrowed = await page.locator('#author-options input').evaluateAll((nodes) => nodes.map((node) => node.value));
-		assert(JSON.stringify(narrowed) === JSON.stringify(Array.from({ length: 10 }, (_, i) => `writer11${i}`)), `narrowed list is ${JSON.stringify(narrowed)}`);
+		const narrowed = await listed();
+		assert(JSON.stringify(narrowed) === JSON.stringify(order.filter((author) => author.handle.startsWith('writer11')).map((author) => author.handle)) && narrowed.length === 10, `narrowed list is ${JSON.stringify(narrowed)}`);
 		assert(!(await visible(page, '#author-note')), 'the "more" note is still shown for 10 authors');
 		await assertFocus(page, '#author-find', 'typing in the author finder');
 		assert((await page.inputValue('#author-find')) === 'writer11', 'the finder lost typed text');
 
+		const only = AUTHORS_DATA.items.filter((item) => item.x.handle === 'writer115');
+		assert(only.length === 1, 'the file gives writer115 more than one bookmark');
 		await page.locator('#author-options input[value="writer115"]').check();
-		await waitForResultLine(page, 1, 120);
+		await waitForResultLine(page, 1, AUTHORS_TOTAL);
 		await assertFocus(page, '#author-options input[value="writer115"]', 'ticking an author');
-		assert((await rowIds(page)).join() === '9115', `rows: ${await rowIds(page)}`);
+		assert((await rowIds(page)).join() === String(only[0].id), `rows: ${await rowIds(page)}`);
 		await page.keyboard.press('Space'); // keyboard: untick it again
-		await waitForResultLine(page, 120, 120);
+		await waitForResultLine(page, AUTHORS_TOTAL, AUTHORS_TOTAL);
 		await assertFocus(page, '#author-options input[value="writer115"]', 'unticking an author with the keyboard');
 		await page.keyboard.press('Space');
-		await waitForResultLine(page, 1, 120);
+		await waitForResultLine(page, 1, AUTHORS_TOTAL);
 
-		await page.fill('#author-find', ''); // every author again; the ticked one comes first
+		await page.fill('#author-find', ''); // every author again; the ticked one comes first, then the most bookmarks
 		const first = await page.locator('#author-options input').first().evaluate((node) => ({ value: node.value, checked: node.checked }));
 		assert(first.value === 'writer115' && first.checked, `first author is ${JSON.stringify(first)}, expected the selected writer115`);
 		assert((await page.locator('#author-options input').count()) === 50, 'not 50 authors after clearing the finder');
+		const followed = (await listed()).slice(1, 4);
+		assert(JSON.stringify(followed) === JSON.stringify(wanted.slice(0, 3)), `after the selected author come ${JSON.stringify(followed)}, expected the ones with the most bookmarks ${JSON.stringify(wanted.slice(0, 3))}`);
 		await page.fill('#author-find', 'nobody-has-this-name');
-		assert((await page.locator('#author-options input').count()) === 0 && (await visible(page, '#author-note')), 'no empty-list message for an unmatched author search');
+		assert((await visible(page, '#author-note')) && (await text(page, '#author-note')) === 'No authors match.', 'no "No authors match." note for an unmatched author search');
+	});
+
+	check('author finder: a selected author stays listed at the top when the finder no longer matches its name', async ({ page, files }) => {
+		await chooseFile(page, files.authors);
+		await waitForRows(page, 100);
+		await page.fill('#author-find', 'writer115');
+		await page.locator('#author-options input[value="writer115"]').check();
+		await waitForResultLine(page, 1, AUTHORS_TOTAL);
+		const state = () =>
+			page.evaluate(() => ({
+				values: [...document.querySelectorAll('#author-options input')].map((node) => node.value),
+				checked: [...document.querySelectorAll('#author-options input:checked')].map((node) => node.value),
+				note: document.getElementById('author-note').checkVisibility() ? document.getElementById('author-note').textContent : null,
+				chips: [...document.querySelectorAll('#chips .filter-chip')].map((node) => node.getAttribute('aria-label')),
+			}));
+		await page.fill('#author-find', 'writer0'); // writer115 does not match this, and 100 others do
+		let now = await state();
+		assert(now.values[0] === 'writer115' && now.checked.join() === 'writer115', `with the finder on "writer0" the list starts ${JSON.stringify(now.values.slice(0, 3))} with ${JSON.stringify(now.checked)} ticked, expected the selected writer115 first`);
+		assert(now.values.length === 50 && now.values.slice(1).every((value) => value.startsWith('writer0')), `the rest of the list is not the matching authors: ${JSON.stringify(now.values.slice(1, 6))}`);
+		assert(now.note === '51 more, keep typing to narrow', `the note reads ${JSON.stringify(now.note)}, expected "51 more, keep typing to narrow" (100 match, 49 listed after the selected one)`);
+		assert(now.chips.join() === 'Remove filter: Author Writer 115' && (await text(page, '#result-count')) === `1 of ${number(AUTHORS_TOTAL)} bookmarks`, `the chip or the results changed: ${JSON.stringify(now.chips)}`);
+		await page.fill('#author-find', 'nobody-has-this-name');
+		now = await state();
+		assert(now.values.join() === 'writer115' && now.note === 'No authors match.', `with nothing matching the finder the list is ${JSON.stringify(now)}, expected only the selected author and the note`);
+		await page.click('#author-options input[value="writer115"]'); // it can be unticked from there
+		await waitForResultLine(page, AUTHORS_TOTAL, AUTHORS_TOTAL);
 	});
 
 	check('ticking, choosing and typing in the panel never moves focus away from the control', async ({ page, files }) => {
@@ -509,6 +596,24 @@ export function filterChecks(check) {
 		await page.click('#show-more');
 		await assertFailureHandled(page, problems, 'loading more rows');
 		await assertWorksAgain(page, 'loading more rows');
+	});
+
+	check('a failure while opening or closing a long text ("Show more") gives the same plain message', async ({ page, files, problems }) => {
+		await loadBig(page, files);
+		await page.locator('#list .text-toggle:visible').first().waitFor();
+		await page.evaluate(() => {
+			window.__getAttribute = Element.prototype.getAttribute;
+			Element.prototype.getAttribute = function (name) {
+				if (name === 'aria-expanded') throw new Error('forced failure for the check');
+				return window.__getAttribute.call(this, name);
+			};
+		});
+		await page.locator('#list .text-toggle:visible').first().click();
+		await assertFailureHandled(page, problems, 'opening a text');
+		await page.evaluate(() => (Element.prototype.getAttribute = window.__getAttribute));
+		await page.click('#example'); // and the page still works once the cause is gone
+		await page.locator(ROWS).first().waitFor();
+		assert(await visible(page, '#viewer'), 'the example did not open after the failure');
 	});
 
 	// The two ways a draw can start without a click or a change event: the observer that asks for the next batch while the list is

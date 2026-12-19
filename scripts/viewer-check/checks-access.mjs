@@ -1,7 +1,7 @@
 // Checks for keyboard use, focus rings, dimmed options, group headers' aria-controls, and colour contrast in the light and
 // dark themes. Contrast is worked out in the page from computed colours (scripts/viewer-check/measure.mjs).
 import { assert } from './expectations.mjs';
-import { ROWS, chooseFile, waitForRows, loadBig, setGroup, groupHeader } from './ui.mjs';
+import { ROWS, chooseFile, waitForRows, loadBig, setGroup, groupHeader, resize } from './ui.mjs';
 import { installMeasure } from './measure.mjs';
 
 async function openExample(page) {
@@ -59,43 +59,53 @@ const COLOURS = [
 ];
 
 export function accessChecks(check) {
-	check('keyboard: Tab reaches every control in page order, each with a visible, unclipped focus ring of at least 3:1, light and dark', async ({ page }) => {
+	// Tabs through the controls of the viewer once, in the theme now set: each one in page order, with a ring that is drawn,
+	// 2px or more, 3:1 against what is around it, at full strength and not cut off by anything around it.
+	async function tabThrough(page, what) {
+		const total = await page.evaluate(() => {
+			window.__stops = window.__measure.tabStops(document.getElementById('viewer'));
+			const positive = document.querySelectorAll('[tabindex]:not([tabindex="-1"]):not([tabindex="0"])').length;
+			document.getElementById('viewer-title').focus();
+			return { stops: window.__stops.length, positive };
+		});
+		assert(total.positive === 0, `${what}: ${total.positive} elements have a positive tabindex, which breaks the page order`);
+		assert(total.stops > 40, `${what}: only ${total.stops} controls to tab through`);
+		const failures = [];
+		let reached = 0;
+		for (let presses = 0; presses < total.stops * 2 + 10; presses += 1) { // a date input takes three presses
+			await page.keyboard.press('Tab');
+			const step = await page.evaluate(() => {
+				const node = document.activeElement;
+				if (!document.getElementById('viewer').contains(node)) return null;
+				return { index: window.__stops.indexOf(node), ring: window.__measure.ring(node) };
+			});
+			if (step === null) break;
+			if (step.index >= 0 && step.index === reached - 1) continue; // the next part of the same control: a date's day, month and year
+			const { ring } = step;
+			if (step.index !== reached) failures.push(`stop ${reached + 1} is ${ring.element}, expected ${step.index < 0 ? 'a listed control' : `control ${reached + 1}`}`);
+			reached = Math.max(reached, step.index) + 1;
+			if (ring.style === 'none' || ring.width < 2) failures.push(`${ring.element}: ring ${ring.style} ${ring.width}px`);
+			if (ring.contrast < 3) failures.push(`${ring.element}: ring contrast ${ring.contrast.toFixed(2)}:1`);
+			if (ring.opacity < 1) failures.push(`${ring.element}: drawn at opacity ${ring.opacity.toFixed(2)}`);
+			if (ring.clippedBy.length > 0) failures.push(`${ring.element}: ring cut by ${ring.clippedBy.join(', ')}`);
+		}
+		assert(failures.length === 0, `${what}: ${failures.length} problems: ${failures.slice(0, 6).join('; ')}`);
+		assert(reached === total.stops, `${what}: Tab reached ${reached} of ${total.stops} controls`);
+	}
+
+	check('keyboard: Tab reaches every control in page order, each with a visible, unclipped focus ring of at least 3:1, light and dark, at 1200px and at 390px', async ({ page }) => {
 		await openExample(page);
 		await setGroup(page, 'folder'); // group headers
 		await page.check('#has-links'); // a chip, dimmed options in the panel, and the long post with a link past its clamp
 		const setup = await page.evaluate(() => ({ dimmed: document.querySelectorAll('#filters .option.is-empty').length, hiddenLinks: document.querySelectorAll('#list .post-text.clamped a').length }));
 		assert(setup.dimmed > 0 && setup.hiddenLinks > 0, `the example does not give dimmed options and a link in clamped text: ${JSON.stringify(setup)}`);
-		for (const [theme, setting] of THEMES.slice(0, 2)) {
-			await setTheme(page, setting);
-			const total = await page.evaluate(() => {
-				window.__stops = window.__measure.tabStops(document.getElementById('viewer'));
-				const positive = document.querySelectorAll('[tabindex]:not([tabindex="-1"]):not([tabindex="0"])').length;
-				document.getElementById('viewer-title').focus();
-				return { stops: window.__stops.length, positive };
-			});
-			assert(total.positive === 0, `${theme}: ${total.positive} elements have a positive tabindex, which breaks the page order`);
-			assert(total.stops > 40, `${theme}: only ${total.stops} controls to tab through`);
-			const failures = [];
-			let reached = 0;
-			for (let presses = 0; presses < total.stops * 2 + 10; presses += 1) { // a date input takes three presses
-				await page.keyboard.press('Tab');
-				const step = await page.evaluate(() => {
-					const node = document.activeElement;
-					if (!document.getElementById('viewer').contains(node)) return null;
-					return { index: window.__stops.indexOf(node), ring: window.__measure.ring(node) };
-				});
-				if (step === null) break;
-				if (step.index >= 0 && step.index === reached - 1) continue; // the next part of the same control: a date's day, month and year
-				const { ring } = step;
-				if (step.index !== reached) failures.push(`stop ${reached + 1} is ${ring.element}, expected ${step.index < 0 ? 'a listed control' : `control ${reached + 1}`}`);
-				reached = Math.max(reached, step.index) + 1;
-				if (ring.style === 'none' || ring.width < 2) failures.push(`${ring.element}: ring ${ring.style} ${ring.width}px`);
-				if (ring.contrast < 3) failures.push(`${ring.element}: ring contrast ${ring.contrast.toFixed(2)}:1`);
-				if (ring.opacity < 1) failures.push(`${ring.element}: drawn at opacity ${ring.opacity.toFixed(2)}`);
-				if (ring.clippedBy.length > 0) failures.push(`${ring.element}: ring cut by ${ring.clippedBy.join(', ')}`);
+		for (const width of [1200, 390]) {
+			await resize(page, width, width === 390 ? 844 : 900);
+			if ((await page.getAttribute('#filters-toggle', 'aria-expanded')) === 'false') await page.click('#filters-toggle'); // the phone layout folds the panel behind "Filters"
+			for (const [theme, setting] of THEMES.slice(0, 2)) {
+				await setTheme(page, setting);
+				await tabThrough(page, `${width}px, ${theme}`);
 			}
-			assert(failures.length === 0, `${theme}: ${failures.length} problems: ${failures.slice(0, 6).join('; ')}`);
-			assert(reached === total.stops, `${theme}: Tab reached ${reached} of ${total.stops} controls`);
 		}
 	});
 
