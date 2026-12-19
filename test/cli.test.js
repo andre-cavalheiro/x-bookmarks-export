@@ -196,6 +196,14 @@ test('the viewer link is a plain https address', () => {
 	assert.match(VIEWER_URL, /^https:\/\/[^\s]+$/);
 });
 
+test('every viewer link in the README is the VIEWER_URL the tool prints', async () => {
+	const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+	const found = readme.match(/https?:\/\/claude\.ai\/artifact\/[^\s<>)"'`]+/g) ?? [];
+
+	assert.ok(found.length > 0, 'the README has no viewer link, so this check would prove nothing');
+	assert.deepEqual(found.filter((url) => url !== VIEWER_URL), [], 'change the README links together with VIEWER_URL in src/cli.js');
+});
+
 test('after a complete export, points to the viewer and says the file is not uploaded', async () => {
 	const { code, out, file } = await runCli([]);
 

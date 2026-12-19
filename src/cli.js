@@ -8,7 +8,8 @@ import { toApiKey } from './credentials.js';
 import { exportBookmarks } from './exporter.js';
 
 // Where the viewer page for an export lives. It is a Claude artifact, so it only opens for other people once its owner
-// has shared it. If the shared link differs from this one, change it here: this is the only place it is written.
+// has shared it. If the shared link differs from this one, change it here, and change the copies in README.md too
+// (a test fails if they differ). This is the one place the code reads it from.
 export const VIEWER_URL = 'https://claude.ai/artifact/XKwo75RyE4pefoshuYAhGw';
 
 const HELP = `x-bookmarks-export - save all your X (Twitter) bookmarks, with folders, to one JSON file.
