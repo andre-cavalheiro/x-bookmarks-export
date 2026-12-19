@@ -8,7 +8,7 @@
 	'use strict';
 
 	const DB_NAME = 'x-bookmarks-viewer';
-	const DB_VERSION = 1;
+	const DB_VERSION = 1; // an upgrade from 0 means there was no database; a later version must add its own upgrade step
 	const STORE_NAME = 'files';
 	const KEY = 'last-export'; // one saved slot: saving replaces it
 	const TIMEOUT_MS = 3000;
@@ -37,8 +37,8 @@
 			}, TIMEOUT_MS);
 			try {
 				const request = indexedDB.open(DB_NAME, DB_VERSION);
-				request.onupgradeneeded = () => {
-					if (!create) {
+				request.onupgradeneeded = (event) => {
+					if (!create && event.oldVersion === 0) {
 						abortQuietly(request.transaction); // there is no database yet, so nothing stored; do not make one
 						end(failure);
 						return;
@@ -89,8 +89,9 @@
 		}
 	}
 
-	// Resolves true once `text` is stored (replacing what was stored before), false if it could not be: a false is never
-	// followed by the text turning up in storage after all.
+	// Resolves true once `text` is stored (replacing what was stored before). False means "not confirmed stored": a save
+	// that gives up waiting aborts its write, so the text does not turn up later as a rule; only in a vanishingly small
+	// window, a write that commits just as the call gives up, can a false still leave it stored.
 	function save(text) {
 		if (typeof text !== 'string') return Promise.resolve(false);
 		return run(

@@ -48,6 +48,7 @@
 			<div id="notices" role="status"></div>
 			<p id="empty" hidden></p>
 			<div id="layout">
+				<button id="filters-toggle" class="button" type="button" aria-expanded="false" aria-controls="filters">Filters</button>
 				<aside id="filters" aria-label="Filters">
 					<div class="field">
 						<label class="field-label" for="search">Search bookmarks</label>
@@ -101,7 +102,7 @@
 							<div class="control">
 								<label for="sort-by">Sort by</label>
 								<select id="sort-by"></select>
-								<button id="sort-reverse" class="button" type="button" aria-pressed="false">Newest first</button>
+								<button id="sort-reverse" class="button" type="button">Newest first</button>
 							</div>
 							<div id="group-actions" class="control" hidden>
 								<button id="collapse-all" class="button" type="button">Collapse all</button>

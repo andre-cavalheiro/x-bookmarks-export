@@ -34,7 +34,7 @@ export function groupingChecks(check) {
 				assert(JSON.stringify(ui.sort) === JSON.stringify(SORT_LABELS) && JSON.stringify(ui.sort.map(([key]) => key)) === JSON.stringify(logic.SORT_KEYS), `Sort by options are ${JSON.stringify(ui.sort)}`);
 				assert(ui.groupLabel === 'Group by' && ui.sortLabel === 'Sort by', `select labels are "${ui.groupLabel}" and "${ui.sortLabel}"`);
 				assert(ui.groupValue === 'none' && ui.sortValue === 'bookmarked', `defaults are group "${ui.groupValue}" and sort "${ui.sortValue}"`);
-				assert(ui.reverse.tag === 'BUTTON' && ui.reverse.type === 'button' && ui.reverse.text === 'Newest first' && ui.reverse.pressed === 'false', `the direction button is ${JSON.stringify(ui.reverse)}`);
+				assert(ui.reverse.tag === 'BUTTON' && ui.reverse.type === 'button' && ui.reverse.text === 'Newest first' && ui.reverse.pressed === null, `the direction button is ${JSON.stringify(ui.reverse)}`);
 				assert(ui.inFilters === 0, 'the controls are inside the filter panel');
 				assert(ui.count.top < ui.toolbar.bottom && ui.toolbar.top < ui.count.bottom && ui.toolbar.left > ui.count.left, 'the controls are not on the same row as the result line');
 				assert((await page.getByLabel('Group by').evaluate((node) => node.id)) === 'group-by' && (await page.getByLabel('Sort by').evaluate((node) => node.id)) === 'sort-by', 'the selects are not reachable by their labels');
@@ -91,11 +91,11 @@ export function groupingChecks(check) {
 			await setSort(page, key); // the previous round ended reversed, so this also shows that a new key starts at its own default direction
 			const [forward, backward] = DIRECTION_LABELS[key];
 			let button = await page.locator('#sort-reverse').evaluate((node) => ({ text: node.textContent, pressed: node.getAttribute('aria-pressed') }));
-			assert(button.text === forward && button.pressed === 'false', `sorting by ${label}: the button reads ${JSON.stringify(button)}, expected "${forward}" and not pressed`);
+			assert(button.text === forward && button.pressed === null, `sorting by ${label}: the button reads ${JSON.stringify(button)}, expected "${forward}" and no aria-pressed (the text says the direction)`);
 			await assertUngrouped(page, logic.sortItems(all, key, false).map((item) => String(item.id)), `sort ${key}`);
 			await page.click('#sort-reverse');
 			button = await page.locator('#sort-reverse').evaluate((node) => ({ text: node.textContent, pressed: node.getAttribute('aria-pressed') }));
-			assert(button.text === backward && button.pressed === 'true', `sorting by ${label} reversed: the button reads ${JSON.stringify(button)}, expected "${backward}" and pressed`);
+			assert(button.text === backward && button.pressed === null, `sorting by ${label} reversed: the button reads ${JSON.stringify(button)}, expected "${backward}" and no aria-pressed`);
 			await assertUngrouped(page, logic.sortItems(all, key, true).map((item) => String(item.id)), `sort ${key} reversed`);
 			assert(await page.locator('#sort-reverse').evaluate((node) => node === document.activeElement), `focus left the direction button after reversing ${label}`);
 			if (key === 'author') {
@@ -287,7 +287,7 @@ export function groupingChecks(check) {
 		await setGroup(page, 'author'); // the filter, its chip and the sort stay
 		assert((await chipNames(page)).join('|') === 'Remove filter: Search cafe' && (await page.inputValue('#search')) === 'cafe', 'the search or its chip went away when the grouping changed');
 		assert((await text(page, '#result-count')) === `${number(expectedFor(cafe).shown)} of 1,000 bookmarks`, `the result line reads "${await text(page, '#result-count')}"`);
-		assert((await page.inputValue('#sort-by')) === 'views' && (await page.getAttribute('#sort-reverse', 'aria-pressed')) === 'true', 'the sort changed with the grouping');
+		assert((await page.inputValue('#sort-by')) === 'views' && (await text(page, '#sort-reverse')) === 'Fewest first', 'the sort changed with the grouping');
 		groups = expectedGroups({ filters: cafe, group: 'author', sort: 'views', reversed: true });
 		await assertListIs(page, expectedBatch(groups), 'search + authors');
 
@@ -402,7 +402,7 @@ export function groupingChecks(check) {
 		await setSort(page, 'likes');
 		await page.click('#sort-reverse');
 		await groupHeader(page, 0).click();
-		assert((await page.getAttribute('#sort-reverse', 'aria-pressed')) === 'true' && (await text(page, '#sort-reverse')) === 'Fewest first', 'the setup did not reverse the sort');
+		assert((await text(page, '#sort-reverse')) === 'Fewest first', 'the setup did not reverse the sort');
 		await page.click('#open-another');
 		await chooseFile(page, files.small);
 		await waitForRows(page, 30);
@@ -415,7 +415,7 @@ export function groupingChecks(check) {
 			actions: document.getElementById('collapse-all').checkVisibility() || document.getElementById('expand-all').checkVisibility(),
 			note: document.getElementById('group-note').checkVisibility(),
 		}));
-		assert(ui.group === 'none' && ui.sort === 'bookmarked' && ui.button === 'Newest first' && ui.pressed === 'false' && ui.headers === 0 && !ui.actions && !ui.note, `the controls after a new file: ${JSON.stringify(ui)}`);
+		assert(ui.group === 'none' && ui.sort === 'bookmarked' && ui.button === 'Newest first' && ui.pressed === null && ui.headers === 0 && !ui.actions && !ui.note, `the controls after a new file: ${JSON.stringify(ui)}`);
 		await assertUngrouped(page, logic.sortItems(SMALL_DATA.items, 'bookmarked').map((item) => String(item.id)), 'a new file');
 		await setGroup(page, 'folder'); // the old collapsed group does not carry over
 		const groups = expectedGroups({ group: 'folder', data: SMALL_DATA });

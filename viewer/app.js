@@ -9,7 +9,10 @@
 	const Store = globalThis.BookmarkStore; // undefined when store.js did not load: then there is nothing to keep a file in
 	const BATCH_SIZE = 100; // rows added to the list at a time
 	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
-	const CLAMP_CANDIDATE_LENGTH = 160; // shorter texts with few line breaks cannot reach six lines
+	const CLAMP_CANDIDATE_LENGTH = 40; // shorter texts with few line breaks cannot fill six lines, even in wide glyphs at 320px
+	const CLAMP_REACH = '100% 0px 300% 0px'; // rows within a screen above or three below get their clamp measured
+	const RESIZE_DELAY_MS = 150; // how long the list's width must stay put before the clamps are measured again
+	const NARROW = window.matchMedia('(max-width: 880px)'); // as in styles.css: the filter panel folds behind "Filters"
 	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
 	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
 	const NUMBER = new Intl.NumberFormat('en');
@@ -52,6 +55,8 @@
 		keepOp: 0, // counts the changes to what is kept, so a slow save cannot mark a different file or an unticked box as kept
 		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
 		images: { failures: 0, disabled: false },
+		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
+		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the six-line clamp"
 	};
 
 	const $ = (id) => document.getElementById(id);
@@ -261,6 +266,7 @@
 		renderHeader();
 		buildPanel();
 		Object.assign(state, defaultArrangement());
+		state.filtersOpen = false;
 		refreshResults();
 		window.scrollTo(0, 0);
 		els.viewerTitle.focus({ preventScroll: true });
@@ -274,7 +280,13 @@
 		const parts = [plural(items.length, 'bookmark', 'bookmarks'), plural(folders.length, 'folder', 'folders')];
 		const exported = L.formatUtcDate(meta.exportedAt);
 		if (exported !== '') parts.push(`exported ${exported}`);
-		els.summary.textContent = parts.join(' · ');
+		// "1,204 bookmarks · 3 folders · exported 20 Dec 2026": each part stays on one line (CSS); the line wraps between them.
+		els.summary.replaceChildren(
+			...parts.flatMap((part, i) => {
+				const span = el('span', 'summary-part', i < parts.length - 1 ? `${part} ·` : part);
+				return i === 0 ? [span] : [' ', span];
+			}),
+		);
 		renderKeep();
 
 		els.partialBanner.hidden = meta.complete;
@@ -367,6 +379,8 @@
 	// ---- list -------------------------------------------------------------------------------------------------------
 
 	function clearList() {
+		state.clamps.observer?.disconnect();
+		state.clamps.near.clear();
 		state.groups = [];
 		state.cursor = { group: 0, item: 0 };
 		els.list.replaceChildren();
@@ -387,8 +401,7 @@
 		const { key, reversed } = state.sort;
 		els.groupBy.value = state.group;
 		els.sortBy.value = key;
-		els.sortReverse.textContent = DIRECTION_LABELS[key][reversed ? 1 : 0];
-		els.sortReverse.setAttribute('aria-pressed', String(reversed));
+		els.sortReverse.textContent = DIRECTION_LABELS[key][reversed ? 1 : 0]; // the text says the direction, so no aria-pressed
 		els.groupActions.hidden = state.group === 'none';
 		els.groupNote.hidden = state.group !== 'folder' || state.filtered.length === 0;
 	}
@@ -401,7 +414,7 @@
 		const added = [];
 		while (added.length < BATCH_SIZE && hasMoreRows()) {
 			const group = state.groups[state.cursor.group];
-			if (group.section === null) openGroup(group);
+			if (group.section === null) openGroup(group, state.cursor.group);
 			if (state.collapsed.has(group.key)) {
 				state.cursor = { group: state.cursor.group + 1, item: 0 };
 				continue;
@@ -415,15 +428,17 @@
 			added.push(...rows);
 			if (state.cursor.item >= group.items.length) state.cursor = { group: state.cursor.group + 1, item: 0 };
 		}
-		settleClamps(added);
+		watchClamps(added);
 		els.listEnd.hidden = !hasMoreRows();
 	}
 
-	// A section for a group: a header when the list is grouped, then a place for the rows.
-	function openGroup(group) {
+	// A section for a group: a header when the list is grouped, then a place for the rows. The place always exists, empty
+	// while the group is closed, so the header can name it.
+	function openGroup(group, index) {
 		group.section = el('section', 'group');
-		if (state.group !== 'none') group.section.append(renderGroupHeader(group));
 		group.rows = el('div', 'group-rows');
+		group.rows.id = `group-rows-${index}`;
+		if (state.group !== 'none') group.section.append(renderGroupHeader(group));
 		group.section.append(group.rows);
 		els.list.append(group.section);
 	}
@@ -434,6 +449,7 @@
 		const toggle = el('button', 'group-toggle');
 		toggle.type = 'button';
 		toggle.setAttribute('aria-expanded', String(!state.collapsed.has(group.key)));
+		toggle.setAttribute('aria-controls', group.rows.id);
 		const chevron = el('span', 'group-chevron');
 		chevron.setAttribute('aria-hidden', 'true');
 		toggle.append(chevron, el('span', 'group-label', group.label), el('span', 'group-sep', ' · '), el('span', 'group-count', NUMBER.format(group.items.length)));
@@ -467,7 +483,7 @@
 		if (group.items.length <= BATCH_SIZE && index < state.cursor.group) {
 			const rows = group.items.map(renderRow);
 			group.rows.append(...rows);
-			settleClamps(rows);
+			watchClamps(rows);
 			return;
 		}
 		for (const later of state.groups.slice(index + 1)) {
@@ -553,8 +569,8 @@
 		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
 	}
 
-	// The post text, clamped to about six lines when it may be longer, with a "Show more" toggle that settleClamps
-	// reveals only when the text really overflows.
+	// The post text, clamped to six lines when it may be longer, with a "Show more" toggle that stays hidden until
+	// measureClamps finds the text really overflows.
 	function renderText(text, className) {
 		const body = el('div', className);
 		const paragraph = el('p', 'post-text');
@@ -573,23 +589,92 @@
 		return body;
 	}
 
-	// Once rows are in the page: keep the clamp (and show the toggle) only where the text really overflows.
-	// All measuring happens before any change, so the page is laid out once per batch rather than once per post.
-	function settleClamps(rows) {
-		const paragraphs = rows.flatMap((row) => [...row.querySelectorAll('.post-text.clamped')]);
-		const overflowing = paragraphs.map((paragraph) => paragraph.scrollHeight > paragraph.clientHeight + 2);
+	function onToggleText(event) {
+		const toggle = event.currentTarget;
+		toggle.dataset.chosen = 'true'; // the reader decided: a search match no longer opens this text
+		setTextOpen(toggle, toggle.getAttribute('aria-expanded') !== 'true');
+	}
+
+	// ---- the six-line clamp -----------------------------------------------------------------------------------------
+	// Whether a text overflows six lines is measured at the width it is shown at: when its row first comes near the screen
+	// (rows far off are not laid out, because of content-visibility), and again, for the rows near the screen, when the
+	// list's width changes. A text with a search match hidden by the clamp opens, unless the reader chose with its toggle.
+
+	// New rows on the page: those near the screen now are measured at once, the others when they come near.
+	function watchClamps(rows) {
+		const candidates = rows.filter((row) => row.querySelector('.text-toggle') !== null);
+		const { observer, near } = state.clamps;
+		if (observer === null) {
+			measureClamps(candidates); // no IntersectionObserver: measure everything now
+			return;
+		}
+		const screen = window.innerHeight;
+		const boxes = candidates.map((row) => row.getBoundingClientRect());
+		const close = candidates.filter((row, i) => boxes[i].bottom > -screen && boxes[i].top < 4 * screen); // as CLAMP_REACH
+		for (const row of close) near.add(row);
+		measureClamps(close);
+		for (const row of candidates) observer.observe(row);
+	}
+
+	function onRowsNear(entries) {
+		const { near } = state.clamps;
+		for (const entry of entries) {
+			if (entry.isIntersecting) near.add(entry.target);
+			else near.delete(entry.target);
+		}
+		measureClamps(entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target));
+	}
+
+	// The list changed width: once it stops changing, the rows near the screen are measured again.
+	function onListResize(entries) {
+		const width = entries[entries.length - 1].contentRect.width;
+		if (width === state.clamps.width) return; // only the height changed: rows were added or removed
+		state.clamps.width = width;
+		clearTimeout(state.clamps.timer);
+		state.clamps.timer = setTimeout(() => guarded(() => measureClamps([...state.clamps.near])), RESIZE_DELAY_MS);
+	}
+
+	// Measures the texts of `rows` not yet measured at the list's current width. Every text is clamped first, then all are
+	// read, then all are set: the page is laid out once for the lot, not once per text.
+	function measureClamps(rows) {
+		const width = String(els.list.clientWidth);
+		const paragraphs = rows
+			.filter((row) => row.isConnected)
+			.flatMap((row) => [...row.querySelectorAll('.text-toggle')].map((toggle) => toggle.previousElementSibling))
+			.filter((paragraph) => paragraph.dataset.clampWidth !== width);
+		for (const paragraph of paragraphs) paragraph.classList.add('clamped'); // measured clamped, whatever is shown now
+		const found = paragraphs.map((paragraph) => {
+			const overflows = paragraph.scrollHeight > paragraph.clientHeight + 2;
+			return { overflows, hiddenMatch: overflows && hasHiddenMatch(paragraph) };
+		});
 		paragraphs.forEach((paragraph, i) => {
-			if (overflowing[i]) paragraph.nextElementSibling.hidden = false;
-			else paragraph.classList.remove('clamped');
+			paragraph.dataset.clampWidth = width;
+			const toggle = paragraph.nextElementSibling;
+			const { overflows, hiddenMatch } = found[i];
+			toggle.hidden = !overflows;
+			setTextOpen(toggle, overflows && (toggle.getAttribute('aria-expanded') === 'true' || (hiddenMatch && toggle.dataset.chosen !== 'true')));
 		});
 	}
 
-	function onToggleText(event) {
-		const toggle = event.currentTarget;
-		const expanded = toggle.getAttribute('aria-expanded') !== 'true';
-		toggle.previousElementSibling.classList.toggle('clamped', !expanded);
-		toggle.setAttribute('aria-expanded', String(expanded));
-		toggle.textContent = expanded ? 'Show less' : 'Show more';
+	// Whether a search match in a clamped text lies below its sixth line.
+	function hasHiddenMatch(paragraph) {
+		const marks = paragraph.querySelectorAll('mark');
+		if (marks.length === 0) return false;
+		const bottom = paragraph.getBoundingClientRect().top + paragraph.clientHeight;
+		return [...marks].some((mark) => mark.getBoundingClientRect().bottom > bottom + 1);
+	}
+
+	// Opens or closes a text with a toggle. A text whose toggle is hidden fits, so it is never clamped.
+	function setTextOpen(toggle, open) {
+		toggle.previousElementSibling.classList.toggle('clamped', !open && !toggle.hidden);
+		toggle.setAttribute('aria-expanded', String(open));
+		toggle.textContent = open ? 'Show less' : 'Show more';
+	}
+
+	// A link inside a clamped text that gets keyboard focus opens the text, so the link and its focus ring can be seen.
+	function onListFocus(event) {
+		const paragraph = event.target.closest('.post-text.clamped');
+		if (paragraph !== null && event.target.matches(':focus-visible')) setTextOpen(paragraph.nextElementSibling, true);
 	}
 
 	// The quoted post, one level deep: its author and text. A quote inside it is not expanded.
@@ -825,6 +910,7 @@
 		els.resultCount.textContent = `${NUMBER.format(state.filtered.length)} of ${plural(total, 'bookmark', 'bookmarks')}`;
 		els.noResults.hidden = total === 0 || state.filtered.length > 0;
 		els.chips.hidden = state.chips.length === 0;
+		renderFiltersToggle();
 		const rows = state.chips.map((chip, index) => {
 			const button = el('button', 'filter-chip');
 			button.type = 'button';
@@ -888,6 +974,27 @@
 		syncFields();
 		onFiltersChanged();
 		els.resultCount.focus({ preventScroll: true }); // the button that was clicked is gone or disabled
+	}
+
+	// ---- the filter panel on narrow screens ---------------------------------------------------------------------------
+	// At 880px and below the panel folds behind the "Filters" button, which counts the active filters; wider, it always shows.
+
+	function renderFiltersToggle() {
+		const folded = NARROW.matches && !state.filtersOpen;
+		els.filters.hidden = folded; // folded means out of the tab order, not just out of sight
+		els.filtersToggle.setAttribute('aria-expanded', String(!folded));
+		els.filtersToggle.textContent = state.chips.length > 0 ? `Filters (${NUMBER.format(state.chips.length)})` : 'Filters';
+	}
+
+	function onFiltersToggle() {
+		state.filtersOpen = !state.filtersOpen;
+		renderFiltersToggle();
+	}
+
+	// The screen crossed 880px (a resize or a rotation). Narrowing while working in the panel keeps it open.
+	function onNarrowChange() {
+		if (NARROW.matches && els.filters.contains(document.activeElement)) state.filtersOpen = true;
+		renderFiltersToggle();
 	}
 
 	// ---- panel events -----------------------------------------------------------------------------------------------
@@ -988,6 +1095,9 @@
 			els.chooseFile.focus();
 		});
 		listen(els.showMore, 'click', renderNextBatch);
+		listen(els.filtersToggle, 'click', onFiltersToggle);
+		listen(NARROW, 'change', onNarrowChange);
+		listen(els.list, 'focusin', onListFocus);
 		listen(els.filters, 'change', onFilterChange);
 		listen(els.search, 'input', onSearchInput);
 		listen(els.authorFind, 'input', renderAuthors);
@@ -1008,7 +1118,9 @@
 				{ rootMargin: '0px 0px 600px 0px' },
 			);
 			observer.observe(els.listEnd);
+			state.clamps.observer = new IntersectionObserver((entries) => guarded(() => onRowsNear(entries)), { rootMargin: CLAMP_REACH });
 		}
+		if ('ResizeObserver' in window) new ResizeObserver((entries) => guarded(() => onListResize(entries))).observe(els.list);
 	}
 
 	// A file dropped anywhere on the page is opened; the drop zone lights up while one is dragged over the page.
@@ -1077,6 +1189,7 @@
 			notices: 'notices',
 			empty: 'empty',
 			layout: 'layout',
+			filtersToggle: 'filters-toggle',
 			filters: 'filters',
 			search: 'search',
 			folderOptions: 'folder-options',

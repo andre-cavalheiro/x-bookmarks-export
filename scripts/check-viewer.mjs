@@ -3,7 +3,8 @@
 // a word that matches no check is an error); exits non-zero if any check fails. Not part of `npm test`
 // (it needs a browser). Playwright is pre-installed on the machine, not a dependency of this project.
 // The helpers are in scripts/viewer-check/: browser.mjs (server, Chromium, network rule), fixtures.mjs (the synthetic files),
-// expectations.mjs (what the page should show, worked out in Node), ui.mjs and storage.mjs (driving and reading the page).
+// expectations.mjs (what the page should show, worked out in Node), ui.mjs and storage.mjs (driving and reading the page),
+// measure.mjs (contrast, focus rings, target sizes and overflow, worked out in the page).
 // The checks themselves are in scripts/viewer-check/checks-*.mjs by topic, each registered here in order.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,9 @@ import { loadChecks } from './viewer-check/checks-load.mjs';
 import { filterChecks } from './viewer-check/checks-filters.mjs';
 import { groupingChecks } from './viewer-check/checks-grouping.mjs';
 import { keepChecks } from './viewer-check/checks-keep.mjs';
+import { phoneChecks } from './viewer-check/checks-phone.mjs';
+import { accessChecks } from './viewer-check/checks-access.mjs';
+import { clampChecks } from './viewer-check/checks-clamp.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
@@ -29,6 +33,9 @@ loadChecks(check);
 filterChecks(check);
 groupingChecks(check);
 keepChecks(check);
+phoneChecks(check);
+accessChecks(check);
+clampChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 

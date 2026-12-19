@@ -386,7 +386,7 @@ export function keepChecks(check) {
 	check('keep: a save that gives up waiting leaves nothing stored, and a reload shows the chooser', async ({ page, files }) => {
 		await chooseFile(page, files.small);
 		await waitForRows(page, 30);
-		await holdStore(page, 4000); // another connection keeps the store busy, so the save is queued behind it
+		await holdStore(page, 6000); // another connection keeps the store busy, well past the save's 3 s, so the save is queued behind it
 		const ticked = Date.now();
 		await page.click('#keep-file');
 		await page.waitForFunction(() => !document.getElementById('keep-file').checked, null, { timeout: 4500 });

@@ -82,6 +82,27 @@ export function authorSortExport() {
 }
 
 // 120 authors with one post each, for the author list's limit of 50.
+// Posts for the six-line clamp: a long post whose only "zebrafinch" is at its very end (and "aardvark" in its first line),
+// a Japanese post that fills more than six lines in a 320px column but fewer on a wide screen, and one that never does.
+export const CLAMP_IDS = { long: 'c1', tallJapanese: 'c2', shortJapanese: 'c3' };
+function clampExport() {
+	const by = { userName: 'clampy', fullName: 'Clamp Person' };
+	const filler = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of a long post that keeps going for a while.`).join('\n');
+	const post = (id, position, fullText) => ({ id, position, fullText, tweetBy: by, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en' });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [
+			post(CLAMP_IDS.long, 0, `Aardvark first.\n${filler}\nThe last word is zebrafinch.`),
+			post(CLAMP_IDS.tallJapanese, 1, '今日は新しいツールについてメモを書きました。とても役に立つ記事なので後で読みます。'.repeat(3)),
+			post(CLAMP_IDS.shortJapanese, 2, 'プログラミングの基本をもう一度学び直す。とても役に立つ記事なので後で読みます。今日は新しいツールについてメモを書きました。'),
+			post('c4', 3, 'A short post.'),
+		],
+	};
+}
+
 function authorsExport() {
 	const number = (i) => String(i).padStart(3, '0');
 	return {
@@ -108,6 +129,7 @@ export function writeFiles(dir) {
 		links: write('links.json', linksExport()),
 		groups: write('groups.json', groupsExport()),
 		authors: write('authors.json', authorsExport()),
+		clamp: write('clamp.json', clampExport()),
 		authorSort: write('author-sort.json', authorSortExport()),
 		partial: write('partial.json', partial),
 		newer: write('newer.json', { ...makeExport({ count: 30, seed: 4 }), schemaVersion: 2 }),
