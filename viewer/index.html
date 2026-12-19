@@ -36,9 +36,61 @@
 			<p id="partial-banner" role="alert" hidden></p>
 			<div id="notices" role="status"></div>
 			<p id="empty" hidden></p>
-			<div id="list"></div>
-			<div id="list-end" hidden>
-				<button id="show-more" class="button" type="button">Show more bookmarks</button>
+			<div id="layout">
+				<aside id="filters" aria-label="Filters">
+					<div class="field">
+						<label class="field-label" for="search">Search bookmarks</label>
+						<input id="search" type="search" autocomplete="off" spellcheck="false">
+					</div>
+					<fieldset id="filter-folder">
+						<legend>Folder</legend>
+						<div id="folder-options" class="options scroll"></div>
+					</fieldset>
+					<fieldset id="filter-author">
+						<legend>Author</legend>
+						<label class="visually-hidden" for="author-find">Find an author</label>
+						<input id="author-find" type="search" placeholder="Find an author" autocomplete="off" spellcheck="false">
+						<div id="author-options" class="options scroll"></div>
+						<p id="author-note" class="note" hidden></p>
+					</fieldset>
+					<fieldset id="filter-kind">
+						<legend>Type</legend>
+						<div id="kind-options" class="options"></div>
+					</fieldset>
+					<fieldset id="filter-media">
+						<legend>Media</legend>
+						<div id="media-options" class="options"></div>
+					</fieldset>
+					<div class="field">
+						<label class="option"><input id="has-links" type="checkbox"><span class="option-text">Has links</span></label>
+					</div>
+					<fieldset id="filter-language">
+						<legend>Language</legend>
+						<div id="language-options" class="options scroll"></div>
+					</fieldset>
+					<fieldset id="filter-date">
+						<legend>Posted</legend>
+						<div class="date-row">
+							<label for="date-from">From</label>
+							<input id="date-from" type="date">
+							<label for="date-to">To</label>
+							<input id="date-to" type="date">
+						</div>
+					</fieldset>
+					<button id="clear-filters" class="button" type="button" disabled>Clear all filters</button>
+				</aside>
+				<div id="results">
+					<p id="result-count" role="status" tabindex="-1"></p>
+					<ul id="chips" aria-label="Active filters" hidden></ul>
+					<div id="no-results" hidden>
+						<p>No bookmarks match these filters.</p>
+						<button id="no-results-clear" class="button" type="button">Clear all filters</button>
+					</div>
+					<div id="list"></div>
+					<div id="list-end" hidden>
+						<button id="show-more" class="button" type="button">Show more bookmarks</button>
+					</div>
+				</div>
 			</div>
 		</section>
 	</main>

@@ -1,7 +1,7 @@
-// The viewer's DOM layer: loading a file, the header, and the bookmark list. All the data work is done by
-// BookmarkLogic (logic.js); this file only turns its results into elements. Nothing from a file or from the example
-// data is ever put on the page as markup: text goes in with textContent or text nodes, and the only links are
-// https:// addresses that BookmarkLogic.linkify found.
+// The viewer's DOM layer: loading a file, the header, the filter panel and the bookmark list. All the data work is
+// done by BookmarkLogic (logic.js); this file only turns its results into elements. Nothing from a file or from the
+// example data is ever put on the page as markup: text goes in with textContent or text nodes (search matches are
+// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found.
 (function () {
 	'use strict';
 
@@ -9,12 +9,24 @@
 	const BATCH_SIZE = 100; // rows added to the list at a time
 	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
 	const CLAMP_CANDIDATE_LENGTH = 160; // shorter texts with few line breaks cannot reach six lines
+	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
+	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
 	const NUMBER = new Intl.NumberFormat('en');
 
 	const state = {
 		data: null, // the loaded export, from BookmarkLogic.loadExport
 		isExample: false,
 		folderNames: new Map(), // folder id (string) -> name
+		filters: L.emptyFilters(), // the one source of truth for the panel, the chips and the list
+		words: [], // the search words of the filters, for highlighting
+		filtered: [], // the items that pass the filters
+		facets: null, // facetCounts for the filters: what each option would give
+		chips: [], // one per active filter value: { group, value, remove }
+		options: { folder: new Map(), kind: new Map(), media: new Map(), language: new Map() }, // value -> { row, input, count }
+		authorOptions: new Map(), // the same for the authors listed now
+		authorNames: new Map(), // handle -> display name, for chips
+		authorText: new Map(), // handle -> normalized name and handle, for the author finder
+		searchTimer: 0,
 		groups: [], // what the list shows, from BookmarkLogic.groupItems
 		cursor: { group: 0, item: 0 }, // the next item to render
 		rowsHost: null, // where rows of the current group go
@@ -72,18 +84,58 @@
 		return Math.abs(hash) % 360;
 	}
 
-	// Puts text on the page as text nodes, with https:// addresses as links.
+	// The folder's id as a string, or null when it has no usable id.
+	const folderIdOf = (folder) => (typeof folder.id === 'string' || typeof folder.id === 'number' ? String(folder.id) : null);
+
+	// The places in `text` the search words match, as BookmarkLogic.highlightRanges finds them, read left to right.
+	const marksFor = (text) => ({ ranges: L.highlightRanges(text, state.words), next: 0 });
+
+	// Puts `value` into `parent` as text nodes and <mark> elements holding text. `offset` is where `value` starts in the
+	// whole text the ranges refer to. Ranges are walked in order, so each is looked at once.
+	function appendMarked(parent, value, offset, marks) {
+		const end = offset + value.length;
+		let at = offset;
+		while (at < end) {
+			while (marks.next < marks.ranges.length && marks.ranges[marks.next].end <= at) marks.next += 1;
+			const range = marks.ranges[marks.next];
+			if (range === undefined || range.start >= end) {
+				parent.append(document.createTextNode(value.slice(at - offset)));
+				return;
+			}
+			if (range.start > at) {
+				parent.append(document.createTextNode(value.slice(at - offset, range.start - offset)));
+				at = range.start;
+			}
+			const stop = Math.min(range.end, end);
+			parent.append(el('mark', '', value.slice(at - offset, stop - offset)));
+			at = stop;
+		}
+	}
+
+	// A span of plain text with the search words marked.
+	function markedSpan(className, text) {
+		const span = el('span', className);
+		appendMarked(span, text, 0, marksFor(text));
+		return span;
+	}
+
+	// Puts text on the page as text nodes, with https:// addresses as links and the search words marked. A match that
+	// reaches into a link is marked inside the same link, so a link is always one <a> made from one linkify segment.
 	function appendLinkified(parent, text) {
+		const marks = marksFor(text);
+		let offset = 0;
 		for (const segment of L.linkify(text)) {
 			if (segment.type === 'link') {
-				const link = el('a', 'text-link', segment.value);
+				const link = el('a', 'text-link');
+				appendMarked(link, segment.value, offset, marks);
 				link.href = segment.value;
 				link.target = '_blank';
 				link.rel = 'noopener noreferrer';
 				parent.append(link);
 			} else {
-				parent.append(document.createTextNode(segment.value));
+				appendMarked(parent, segment.value, offset, marks);
 			}
+			offset += segment.value.length;
 		}
 	}
 
@@ -131,10 +183,15 @@
 		state.isExample = isExample;
 		state.folderNames = new Map();
 		for (const folder of data.folders) {
-			const id = typeof folder.id === 'string' || typeof folder.id === 'number' ? String(folder.id) : null;
+			const id = folderIdOf(folder);
 			if (id !== null && typeof folder.name === 'string' && folder.name.trim() !== '' && !state.folderNames.has(id)) state.folderNames.set(id, folder.name);
 		}
-		showViewer();
+		try {
+			showViewer();
+		} catch (error) {
+			console.error('Bookmarks viewer could not show this file:', error);
+			showMessage('Something went wrong showing this file. Try another file, or reload the page.');
+		}
 	}
 
 	// Back to the chooser, with a message saying what went wrong.
@@ -146,6 +203,7 @@
 
 	function showChooser() {
 		state.data = null;
+		clearTimeout(state.searchTimer);
 		clearList();
 		els.viewer.hidden = true;
 		els.chooser.hidden = false;
@@ -158,7 +216,8 @@
 		els.chooser.hidden = true;
 		els.viewer.hidden = false;
 		renderHeader();
-		renderList();
+		buildPanel();
+		refreshResults();
 		window.scrollTo(0, 0);
 		els.viewerTitle.focus({ preventScroll: true });
 	}
@@ -181,6 +240,7 @@
 
 		els.notices.replaceChildren(...meta.warnings.map((warning) => el('p', 'notice', warning)));
 
+		els.layout.hidden = items.length === 0;
 		els.empty.hidden = items.length > 0;
 		els.empty.textContent = items.length > 0 ? '' : 'This export has no bookmarks. If you expected some, run x-bookmarks-export again and open the new file.';
 	}
@@ -197,7 +257,7 @@
 
 	function renderList() {
 		clearList();
-		const sorted = L.sortItems(state.data.items, 'bookmarked');
+		const sorted = L.sortItems(state.filtered, 'bookmarked');
 		state.groups = L.groupItems(sorted, 'none', state.data.folders);
 		renderNextBatch();
 	}
@@ -261,8 +321,8 @@
 		byline.append(renderAvatar(x.authorName, x.handle, tweetBy.profileImage));
 
 		const who = el('div', 'who');
-		who.append(el('span', 'author-name', x.authorName || 'Unknown author'));
-		if (userName !== '' && L.normalize(userName) !== L.normalize(x.authorName)) who.append(el('span', 'handle', `@${userName}`));
+		who.append(x.authorName === '' ? el('span', 'author-name', 'Unknown author') : markedSpan('author-name', x.authorName));
+		if (userName !== '' && L.normalize(userName) !== L.normalize(x.authorName)) who.append(markedSpan('handle', `@${userName}`));
 		if (x.ts !== null) {
 			const time = el('time', 'post-date', L.formatUtcDate(x.ts));
 			time.dateTime = new Date(x.ts).toISOString();
@@ -421,6 +481,262 @@
 		return counts;
 	}
 
+	// ---- filter panel -----------------------------------------------------------------------------------------------
+
+	const KIND_OPTIONS = [['post', 'Original posts'], ['reply', 'Replies'], ['quote', 'Quotes'], ['repost', 'Reposts']];
+	const MEDIA_OPTIONS = [['photo', 'Photo'], ['video', 'Video'], ['gif', 'GIF']];
+	const LIST_FILTERS = { author: 'authors', kind: 'kinds', media: 'media', language: 'languages' }; // input name -> filters key
+	const labelOf = (table, value) => table.find(([key]) => key === value)?.[1] ?? value;
+	const collapseSpaces = (value) => value.trim().replace(/\s+/g, ' ');
+	const validDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) && L.formatUtcDate(value) !== '' ? value : null);
+	const folderLabel = (id) => (id === 'none' ? 'No folder' : (state.folderNames.get(id) ?? id));
+	const authorLabel = (handle) => state.authorNames.get(handle) || `@${handle}`;
+
+	// One checkbox or radio with its text and, when `counted`, a place for how many results choosing it would give.
+	function makeOption(type, name, value, text, counted) {
+		const row = el('label', 'option');
+		const input = document.createElement('input');
+		input.type = type;
+		input.name = name;
+		input.value = value;
+		row.append(input, el('span', 'option-text', text));
+		const count = counted ? el('span', 'option-count') : null;
+		if (count !== null) row.append(count);
+		return { row, input, count };
+	}
+
+	// Fills `host` with options, [{ value, text, counted }], and returns them by value.
+	function buildOptions(host, type, name, entries) {
+		const options = new Map();
+		for (const { value, text, counted = true } of entries) {
+			if (!options.has(value)) options.set(value, makeOption(type, name, value, text, counted));
+		}
+		host.replaceChildren(...[...options.values()].map((option) => option.row));
+		return options;
+	}
+
+	function setCount(option, count) {
+		option.count.textContent = NUMBER.format(count);
+		option.row.classList.toggle('is-empty', count === 0); // dimmed; still there and still usable
+	}
+
+	// Updates counts, dimming and ticks in place; the controls themselves are never rebuilt, so focus stays where it is.
+	function updateOptions(options, counts, isSelected) {
+		for (const [value, option] of options) {
+			option.input.checked = isSelected(value);
+			if (option.count !== null) setCount(option, Object.hasOwn(counts, value) ? counts[value] : 0);
+		}
+	}
+
+	// Resets the filters and builds the parts of the panel that depend on the file: folders, languages and authors.
+	function buildPanel() {
+		const { items, folders } = state.data;
+		clearTimeout(state.searchTimer);
+		state.filters = L.emptyFilters();
+		els.authorFind.value = '';
+		syncFields();
+		const facets = L.facetCounts(items, state.filters);
+
+		const folderEntries = [{ value: '', text: 'All', counted: false }];
+		const listed = new Set(['', 'none']);
+		for (const folder of folders) {
+			const id = folderIdOf(folder);
+			if (id === null || listed.has(id)) continue;
+			listed.add(id);
+			folderEntries.push({ value: id, text: folderLabel(id) });
+		}
+		for (const id of Object.keys(facets.folders)) if (!listed.has(id)) folderEntries.push({ value: id, text: id }); // used by bookmarks but not listed in the file
+		folderEntries.push({ value: 'none', text: 'No folder' });
+		state.options.folder = buildOptions(els.folderOptions, 'radio', 'folder', folderEntries);
+
+		const languageEntries = Object.entries(facets.languages)
+			.sort(([, a], [, b]) => b - a) // the most used first
+			.map(([code]) => ({ value: code, text: L.languageLabel(code) }));
+		state.options.language = buildOptions(els.languageOptions, 'checkbox', 'language', languageEntries);
+
+		state.authorNames = new Map(facets.authors.map((author) => [author.handle, author.name]));
+		state.authorText = new Map(facets.authors.map((author) => [author.handle, L.normalize(`${author.name} ${author.handle}`)]));
+		state.authorOptions = new Map();
+		els.authorOptions.replaceChildren();
+	}
+
+	// The text boxes, dates and "Has links" follow state.filters. Used after a chip or "Clear all" changed the filters, never
+	// while typing.
+	function syncFields() {
+		const filters = state.filters;
+		els.search.value = filters.search;
+		els.dateFrom.value = filters.from ?? '';
+		els.dateTo.value = filters.to ?? '';
+		els.hasLinks.checked = filters.hasLinks;
+	}
+
+	// The authors that match the finder, the selected ones first, then by count; at most MAX_AUTHORS, with a note when more
+	// match. While focus is inside the list nothing is rebuilt (the box being ticked keeps its focus and its place);
+	// only counts and ticks are updated.
+	function renderAuthors() {
+		const { authors } = state.facets;
+		const selected = new Set(state.filters.authors);
+		if (els.authorOptions.contains(document.activeElement)) {
+			const counts = new Map(authors.map((author) => [author.handle, author.count]));
+			for (const [handle, option] of state.authorOptions) {
+				option.input.checked = selected.has(handle);
+				setCount(option, counts.get(handle) ?? 0);
+			}
+			return;
+		}
+		const words = L.searchWords(els.authorFind.value);
+		const matching = authors.filter((author) => words.every((word) => state.authorText.get(author.handle).includes(word)));
+		const shown = [...matching.filter((author) => selected.has(author.handle)), ...matching.filter((author) => !selected.has(author.handle))].slice(0, MAX_AUTHORS);
+		state.authorOptions = new Map();
+		els.authorOptions.replaceChildren(
+			...shown.map((author) => {
+				const text = L.normalize(author.name) === author.handle ? `@${author.handle}` : `${author.name} (@${author.handle})`;
+				const option = makeOption('checkbox', 'author', author.handle, text, true);
+				option.input.checked = selected.has(author.handle);
+				setCount(option, author.count);
+				state.authorOptions.set(author.handle, option);
+				return option.row;
+			}),
+		);
+		const hidden = matching.length - shown.length;
+		els.authorNote.hidden = matching.length > 0 && hidden === 0;
+		els.authorNote.textContent = matching.length > 0 ? `${NUMBER.format(hidden)} more, keep typing to narrow` : words.length > 0 ? 'No authors match.' : 'No authors in this file.';
+	}
+
+	function updatePanel() {
+		const { filters, facets } = state;
+		updateOptions(state.options.folder, facets.folders, (value) => (filters.folder ?? '') === value);
+		updateOptions(state.options.kind, facets.kinds, (value) => filters.kinds.includes(value));
+		updateOptions(state.options.media, facets.media, (value) => filters.media.includes(value));
+		updateOptions(state.options.language, facets.languages, (value) => filters.languages.includes(value));
+		renderAuthors();
+		els.clearFilters.disabled = state.chips.length === 0;
+	}
+
+	// ---- results: result line, chips, and the list ------------------------------------------------------------------
+
+	// One chip per active filter value, in the order of the panel.
+	function activeChips() {
+		const filters = state.filters;
+		const chips = [];
+		const add = (group, value, remove) => chips.push({ text: group === '' ? value : `${group}: ${value}`, name: group === '' ? value : `${group} ${value}`, remove });
+		const removeFrom = (key, value) => () => {
+			state.filters[key] = state.filters[key].filter((entry) => entry !== value);
+		};
+		if (state.words.length > 0) add('Search', collapseSpaces(filters.search), () => (state.filters.search = ''));
+		if (filters.folder !== null) add('Folder', folderLabel(filters.folder), () => (state.filters.folder = null));
+		for (const handle of filters.authors) add('Author', authorLabel(handle), removeFrom('authors', handle));
+		for (const kind of filters.kinds) add('Type', labelOf(KIND_OPTIONS, kind), removeFrom('kinds', kind));
+		for (const type of filters.media) add('Media', labelOf(MEDIA_OPTIONS, type), removeFrom('media', type));
+		if (filters.hasLinks) add('', 'Has links', () => (state.filters.hasLinks = false));
+		for (const code of filters.languages) add('Language', L.languageLabel(code), removeFrom('languages', code));
+		if (filters.from !== null || filters.to !== null) {
+			const from = filters.from === null ? '' : L.formatUtcDate(filters.from);
+			const to = filters.to === null ? '' : L.formatUtcDate(filters.to);
+			const range = filters.from !== null && filters.to !== null ? `${from} to ${to}` : filters.from !== null ? `from ${from}` : `to ${to}`;
+			add('Posted', range, () => Object.assign(state.filters, { from: null, to: null }));
+		}
+		return chips;
+	}
+
+	function renderResultBar() {
+		const total = state.data.items.length;
+		els.resultCount.textContent = `${NUMBER.format(state.filtered.length)} of ${plural(total, 'bookmark', 'bookmarks')}`;
+		els.noResults.hidden = total === 0 || state.filtered.length > 0;
+		els.chips.hidden = state.chips.length === 0;
+		const rows = state.chips.map((chip, index) => {
+			const button = el('button', 'filter-chip');
+			button.type = 'button';
+			button.setAttribute('aria-label', `Remove filter: ${chip.name}`);
+			const cross = el('span', 'chip-cross', '×');
+			cross.setAttribute('aria-hidden', 'true');
+			button.append(el('span', '', chip.text), cross);
+			button.addEventListener('click', () => removeChip(index));
+			const item = el('li');
+			item.append(button);
+			return item;
+		});
+		if (rows.length > 0) {
+			const clear = el('button', 'chips-clear', 'Clear all');
+			clear.id = 'chips-clear';
+			clear.type = 'button';
+			clear.addEventListener('click', clearAll);
+			const item = el('li');
+			item.append(clear);
+			rows.push(item);
+		}
+		els.chips.replaceChildren(...rows);
+	}
+
+	// Applies state.filters everywhere: the list, the result line, the chips, and the counts in the panel.
+	function refreshResults() {
+		const { items } = state.data;
+		state.words = L.searchWords(state.filters.search);
+		state.filtered = L.applyFilters(items, state.filters);
+		state.facets = L.facetCounts(items, state.filters);
+		state.chips = activeChips();
+		updatePanel();
+		renderResultBar();
+		renderList();
+	}
+
+	// The filters changed after the file was shown: show the new results from their top.
+	function onFiltersChanged() {
+		refreshResults();
+		const top = els.results.getBoundingClientRect().top;
+		if (top < 0) window.scrollBy(0, top);
+	}
+
+	function removeChip(index) {
+		state.chips[index].remove();
+		syncFields();
+		onFiltersChanged();
+		const buttons = els.chips.querySelectorAll('.filter-chip');
+		(buttons[Math.min(index, buttons.length - 1)] ?? els.resultCount).focus({ preventScroll: true }); // the clicked chip is gone
+	}
+
+	function clearAll() {
+		clearTimeout(state.searchTimer);
+		state.filters = L.emptyFilters();
+		els.authorFind.value = '';
+		syncFields();
+		onFiltersChanged();
+		els.resultCount.focus({ preventScroll: true }); // the button that was clicked is gone or disabled
+	}
+
+	// ---- panel events -----------------------------------------------------------------------------------------------
+
+	function onFilterChange(event) {
+		const input = event.target;
+		const filters = state.filters;
+		if (input.name === 'folder') {
+			filters.folder = input.value === '' ? null : input.value;
+		} else if (Object.hasOwn(LIST_FILTERS, input.name)) {
+			const key = LIST_FILTERS[input.name];
+			const others = filters[key].filter((value) => value !== input.value);
+			filters[key] = input.checked ? [...others, input.value] : others;
+		} else if (input === els.hasLinks) {
+			filters.hasLinks = input.checked;
+		} else if (input === els.dateFrom) {
+			filters.from = validDay(input.value);
+		} else if (input === els.dateTo) {
+			filters.to = validDay(input.value);
+		} else {
+			return;
+		}
+		onFiltersChanged();
+	}
+
+	// Typing waits for a pause; a burst of keys makes one update. Adding a space or a capital changes nothing and is skipped.
+	function onSearchInput() {
+		clearTimeout(state.searchTimer);
+		state.searchTimer = setTimeout(() => {
+			const changed = collapseSpaces(els.search.value) !== collapseSpaces(state.filters.search);
+			state.filters.search = els.search.value;
+			if (changed) onFiltersChanged();
+		}, SEARCH_DELAY_MS);
+	}
+
 	// ---- events -----------------------------------------------------------------------------------------------------
 
 	function bindEvents() {
@@ -436,6 +752,11 @@
 			els.chooseFile.focus();
 		});
 		els.showMore.addEventListener('click', renderNextBatch);
+		els.filters.addEventListener('change', onFilterChange);
+		els.search.addEventListener('input', onSearchInput);
+		els.authorFind.addEventListener('input', renderAuthors);
+		els.clearFilters.addEventListener('click', clearAll);
+		els.noResultsClear.addEventListener('click', clearAll);
 		bindDragAndDrop();
 
 		if ('IntersectionObserver' in window) {
@@ -496,12 +817,33 @@
 			partialBanner: 'partial-banner',
 			notices: 'notices',
 			empty: 'empty',
+			layout: 'layout',
+			filters: 'filters',
+			search: 'search',
+			folderOptions: 'folder-options',
+			authorFind: 'author-find',
+			authorOptions: 'author-options',
+			authorNote: 'author-note',
+			kindOptions: 'kind-options',
+			mediaOptions: 'media-options',
+			hasLinks: 'has-links',
+			languageOptions: 'language-options',
+			dateFrom: 'date-from',
+			dateTo: 'date-to',
+			clearFilters: 'clear-filters',
+			results: 'results',
+			resultCount: 'result-count',
+			chips: 'chips',
+			noResults: 'no-results',
+			noResultsClear: 'no-results-clear',
 			list: 'list',
 			listEnd: 'list-end',
 			showMore: 'show-more',
 		};
 		for (const [key, id] of Object.entries(ids)) els[key] = $(id);
 		els.viewerTitle.tabIndex = -1;
+		state.options.kind = buildOptions(els.kindOptions, 'checkbox', 'kind', KIND_OPTIONS.map(([value, text]) => ({ value, text })));
+		state.options.media = buildOptions(els.mediaOptions, 'checkbox', 'media', MEDIA_OPTIONS.map(([value, text]) => ({ value, text })));
 		bindEvents();
 	}
 
