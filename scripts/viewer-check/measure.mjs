@@ -77,7 +77,8 @@ export async function installMeasure(page) {
 		}
 
 		// The focus ring of the focused element: its style, width, contrast against the background around it, the opacity it
-		// is drawn with, and every ancestor that clips it (scroll containers and other overflow clips, not the page itself).
+		// is drawn with, and every ancestor that clips it (scroll containers, other overflow clips and paint containment such as
+		// content-visibility: auto; not the page itself).
 		function ring(node = document.activeElement) {
 			const style = getComputedStyle(node);
 			const width = parseFloat(style.outlineWidth) || 0;
@@ -93,8 +94,9 @@ export async function installMeasure(page) {
 				const inner = { left: rect.left + at.clientLeft, top: rect.top + at.clientTop };
 				inner.right = inner.left + at.clientWidth;
 				inner.bottom = inner.top + at.clientHeight;
-				const cutX = clip.overflowX !== 'visible' && (outer.left < inner.left - 0.5 || outer.right > inner.right + 0.5);
-				const cutY = clip.overflowY !== 'visible' && (outer.top < inner.top - 0.5 || outer.bottom > inner.bottom + 0.5);
+				const paints = clip.contentVisibility === 'auto' || /paint|strict|content/.test(clip.contain); // these clip painting to the padding box too
+				const cutX = (paints || clip.overflowX !== 'visible') && (outer.left < inner.left - 0.5 || outer.right > inner.right + 0.5);
+				const cutY = (paints || clip.overflowY !== 'visible') && (outer.top < inner.top - 0.5 || outer.bottom > inner.bottom + 0.5);
 				if (cutX || cutY) clippedBy.push(`${describe(at)} (${cutX ? 'sides' : 'top or bottom'})`);
 			}
 			return { element: describe(node), style: style.outlineStyle, width, contrast: ratio(over(color, around), around), opacity: opacity(node), clippedBy };

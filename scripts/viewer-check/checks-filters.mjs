@@ -68,11 +68,19 @@ export function filterChecks(check) {
 		});
 		const wide = await boxes();
 		assert(wide.filters.right <= wide.results.left + 1 && Math.abs(wide.filters.top - wide.results.top) < 40, 'at 1200px the filters are not a column beside the list');
-		await page.setViewportSize({ width: 800, height: 900 });
-		const narrow = await boxes();
+		// Narrow, the panel folds behind "Filters" (checks-phone.mjs): open it, so its box is really there to measure.
+		const openPanel = async (width) => {
+			await page.setViewportSize({ width, height: 900 });
+			await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))); // media-query listeners run
+			if ((await page.getAttribute('#filters-toggle', 'aria-expanded')) !== 'true') await page.click('#filters-toggle');
+			await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+			const measured = await boxes();
+			assert(measured.filters.height > 100 && measured.filters.width > 100, `at ${width}px the opened filter panel is ${Math.round(measured.filters.width)}x${Math.round(measured.filters.height)}px`);
+			return measured;
+		};
+		const narrow = await openPanel(800);
 		assert(narrow.filters.bottom <= narrow.results.top + 1, 'at 800px the filters are not stacked above the list');
-		await page.setViewportSize({ width: 400, height: 900 });
-		const phone = await boxes();
+		const phone = await openPanel(400);
 		assert(phone.filters.right <= phone.width && phone.inputs.every((right) => right <= phone.width), 'at 400px the filter panel is wider than the screen');
 	});
 

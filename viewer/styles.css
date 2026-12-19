@@ -640,9 +640,13 @@ mark {
 	white-space: nowrap;
 }
 
+/* content-visibility clips painting at the padding box, so the row reaches 6px past the column on each side to leave
+   room for focus rings ("Open on X", "Show more", a link at the start of a line); the hairline is drawn 6px in from
+   each side, so it stays exactly as wide as the column. */
 .bookmark {
-	padding: 1.1rem 0;
-	border-bottom: 1px solid var(--line);
+	padding: 1.1rem 6px;
+	margin-inline: -6px;
+	background: linear-gradient(var(--line), var(--line)) center bottom / calc(100% - 12px) 1px no-repeat;
 	content-visibility: auto;
 	contain-intrinsic-size: auto 11rem;
 }
