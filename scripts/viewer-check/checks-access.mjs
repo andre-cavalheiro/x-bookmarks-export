@@ -36,6 +36,7 @@ const COLOURS = [
 	['"Open on X" link', '#list .open-link'],
 	['link in a post', '#list .text-link'],
 	['highlighted word', '#list mark'],
+	['highlighted word in a link', '#list a mark'],
 	['"Show more"', '#list .text-toggle'],
 	['button', '#open-another'],
 	['primary button (text on fill)', '#choose-file'],
@@ -61,7 +62,9 @@ export function accessChecks(check) {
 	check('keyboard: Tab reaches every control in page order, each with a visible, unclipped focus ring of at least 3:1, light and dark', async ({ page }) => {
 		await openExample(page);
 		await setGroup(page, 'folder'); // group headers
-		await page.locator('#media-options input[value="photo"]').check(); // chips, and dimmed options in the panel
+		await page.check('#has-links'); // a chip, dimmed options in the panel, and the long post with a link past its clamp
+		const setup = await page.evaluate(() => ({ dimmed: document.querySelectorAll('#filters .option.is-empty').length, hiddenLinks: document.querySelectorAll('#list .post-text.clamped a').length }));
+		assert(setup.dimmed > 0 && setup.hiddenLinks > 0, `the example does not give dimmed options and a link in clamped text: ${JSON.stringify(setup)}`);
 		for (const [theme, setting] of THEMES.slice(0, 2)) {
 			await setTheme(page, setting);
 			const total = await page.evaluate(() => {
