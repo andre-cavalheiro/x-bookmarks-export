@@ -9,10 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { VIEWER_DIR, OWN_FILES, CHECK_TIMEOUT_MS, startServer, preparePage, networkProblems, withTimeout, chromium } from './viewer-check/browser.mjs';
-import { BIG, BIG_DATA, SMALL_DATA, groupsExport, writeFiles } from './viewer-check/fixtures.mjs';
+import { BIG, BIG_DATA, SMALL_DATA, authorSortExport, groupsExport, writeFiles } from './viewer-check/fixtures.mjs';
 import { logic, assert, number, filtersWith, fold, handleOf, postTime, sameList, expectedFor, GROUP_LABELS, SORT_LABELS, DIRECTION_LABELS, FOLDER_NOTE, BATCH, expectedGroups, expectedBatch, BIG_SUMMARY, SMALL_SUMMARY } from './viewer-check/expectations.mjs';
 import { ROWS, rowCount, visible, text, chooseFile, waitForRows, waitForMessage, waitForResultLine, rowIds, optionRows, FACET_GROUPS, assertResults, assertControls, chipNames, assertFocus, loadBig, assertFailureHandled, breakLogic, assertWorksAgain, listShape, assertShape, assertListIs, loadAllRows, setGroup, setSort, groupHeader, assertUngrouped } from './viewer-check/ui.mjs';
-import { KEEP_LABEL, SAVED_STATUS, SAVED_LINE, keepUi, assertKeepUi, keepIt, storedText, waitForStored, seedStored, settleRestore, slowStore, breakIndexedDb } from './viewer-check/storage.mjs';
+import { KEEP_LABEL, SAVED_STATUS, SAVED_LINE, keepUi, assertKeepUi, keepIt, storedText, storedShape, databaseNames, deleteDatabase, waitForStored, seedStored, settleRestore, slowStore, delayOpenAnswers, holdStore, breakIndexedDb } from './viewer-check/storage.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
@@ -728,6 +728,25 @@ check('a failure while loading more rows ("Show more bookmarks") gives the same 
 	await assertWorksAgain(page, 'loading more rows');
 });
 
+// The two ways a draw can start without a click or a change event: the observer that asks for the next batch while the list is
+// scrolled, and the timer that applies the search after typing pauses. Each handler body must run guarded.
+check('a failure while scrolling in more rows (the observer) gives the same plain message and keeps the chooser reachable', async ({ page, files, problems }) => {
+	await loadBig(page, files);
+	await breakLogic(page, 'linkify'); // used for every row's text, so the next batch fails
+	await page.locator('#list-end').scrollIntoViewIfNeeded(); // no button: the observer sees the end of the list and asks for the next batch
+	await assertFailureHandled(page, problems, 'scrolling to the end of the list');
+	await assertWorksAgain(page, 'scrolling to the end of the list');
+});
+
+check('a failure when typing pauses (the search timer) gives the same plain message and keeps the chooser reachable', async ({ page, files, problems }) => {
+	await loadBig(page, files);
+	await breakLogic(page, 'applyFilters');
+	await page.fill('#search', 'cafe'); // one input event: the filters are applied after the pause
+	await page.waitForTimeout(400); // well past the 150 ms pause
+	await assertFailureHandled(page, problems, 'a search');
+	await assertWorksAgain(page, 'a search');
+});
+
 // ---- grouping and sorting checks ----------------------------------------------------------------------------------
 
 for (const via of ['http', 'file']) {
@@ -856,6 +875,28 @@ check('a reversed sort puts bookmarks without the value last, in every sort, acr
 	}
 });
 
+check('sorting by author puts bookmarks with no author name last in both directions; an author with only a handle sorts by it', async ({ page, files }) => {
+	const exported = authorSortExport();
+	const data = logic.loadExport(exported).data;
+	const nameless = exported.bookmarks.filter((bookmark) => !((bookmark.tweetBy?.fullName ?? '').trim() || bookmark.tweetBy?.userName)).map((bookmark) => bookmark.id);
+	assert(JSON.stringify(nameless) === JSON.stringify(['s1', 's5']), `the file has these bookmarks without an author name: ${nameless}`);
+	await chooseFile(page, files.authorSort);
+	await waitForRows(page, 7);
+	await setSort(page, 'author');
+	const literal = { false: ['s3', 's4', 's6', 's2', 's7', 's1', 's5'], true: ['s7', 's2', 's6', 's4', 's3', 's1', 's5'] }; // Alice, bob, dave, zed, Zoe; then the two with no name, in file order
+	for (const reversed of [false, true]) {
+		const what = `author${reversed ? ' reversed' : ''}`;
+		if (reversed) await page.click('#sort-reverse');
+		const want = logic.sortItems(data.items, 'author', reversed).map((item) => String(item.id));
+		const ids = await rowIds(page);
+		assert(JSON.stringify(ids) === JSON.stringify(want), `${what}: the rows are ${ids}, logic.js gives ${want}`);
+		assert(JSON.stringify(want) === JSON.stringify(literal[reversed]), `${what}: logic.js gives ${want}, expected ${literal[reversed]}`);
+		assert(JSON.stringify(ids.slice(-nameless.length)) === JSON.stringify(nameless), `${what}: the bookmarks with no author name are not last (${ids})`);
+		const names = await page.$$eval('#list .byline .author-name', (nodes) => nodes.map((node) => node.textContent));
+		assert(names.slice(-nameless.length).every((name) => name === 'Unknown author') && names.slice(0, -nameless.length).every((name) => name !== 'Unknown author'), `${what}: the author names shown are ${JSON.stringify(names)}`);
+	}
+});
+
 for (const via of ['http', 'file']) {
 	const tag = via === 'file' ? 'file://: ' : '';
 
@@ -881,6 +922,7 @@ for (const via of ['http', 'file']) {
 			await page.keyboard.press('Enter');
 			assert((await heading.getAttribute('aria-expanded')) === 'false' && (await listShape(page))[0].ids.length === 0, 'Enter did not collapse the group');
 			assert(await heading.evaluate((node) => node === document.activeElement), 'focus left the header after Enter');
+			await assertListIs(page, expectedBatch(groups, { collapsed: new Set([groups[0].key]) }), 'after Enter'); // the closed group leaves room, and the observer fills it: wait for that before the next key, or it can arrive after the group was opened again
 			await page.keyboard.press('Space');
 			assert((await heading.getAttribute('aria-expanded')) === 'true', 'Space did not expand the group');
 			assert(await heading.evaluate((node) => node === document.activeElement), 'focus left the header after Space');
@@ -931,6 +973,41 @@ check('collapsed groups take no rows from the 100-row batch, whether a sort or a
 	await assertListIs(page, expectedBatch(filtered, { collapsed: closed }), 'rebuilt after a filter change');
 	await loadAllRows(page);
 	assertShape(await listShape(page), expectedBatch(filtered, { collapsed: closed, budget: Infinity }), 'every row, two groups collapsed');
+});
+
+check('expanding a small group puts its rows in place: the groups after it, their opened text and the batching are left alone', async ({ page, files }) => {
+	await loadBig(page, files);
+	await setGroup(page, 'author');
+	const groups = expectedGroups({ group: 'author' });
+	const [first, second] = groups;
+	assert(first.count < BATCH && first.count + second.count > BATCH, `author groups are ${groups.map((g) => g.count)}`); // the first batch ends inside the second group
+	const textLength = new Map(BIG_DATA.items.map((item) => [String(item.id), item.x.text.length]));
+	const long = second.ids.slice(0, BATCH - first.count).find((id) => textLength.get(id) > 1000);
+	assert(long !== undefined, 'no long post among the rows of the second group that the first batch shows');
+
+	await groupHeader(page, 0).click(); // the first group is closed: its rows go, and the second group stays as it is
+	await page.waitForTimeout(300);
+	const row = page.locator(`${ROWS}[data-id="${long}"]`);
+	const toggle = row.locator('.text-toggle');
+	assert(await toggle.isVisible(), 'no "Show more" on the long post');
+	await toggle.click();
+	assert((await toggle.getAttribute('aria-expanded')) === 'true' && (await toggle.innerText()) === 'Show less', 'the long post did not open');
+	await row.evaluate((node) => {
+		node.dataset.kept = 'same element';
+		node.closest('.group').dataset.kept = 'same section';
+	});
+	const before = await listShape(page);
+	assert(before[0].ids.length === 0 && before[0].expanded === 'false', 'the first group did not close');
+
+	await groupHeader(page, 0).click(); // opened again: its rows come back where they were
+	const after = await listShape(page);
+	assert(after[0].expanded === 'true' && JSON.stringify(after[0].ids) === JSON.stringify(first.ids), `the rows of the first group are ${JSON.stringify(after[0].ids).slice(0, 200)}`);
+	assert(JSON.stringify(after.slice(1)) === JSON.stringify(before.slice(1)), 'the groups after it were redrawn: their rows are not the ones that were there');
+	const kept = await row.evaluate((node) => ({ row: node.dataset.kept, section: node.closest('.group').dataset.kept }));
+	assert(kept.row === 'same element' && kept.section === 'same section', `the later row or section is a new element: ${JSON.stringify(kept)}`);
+	assert((await toggle.getAttribute('aria-expanded')) === 'true' && (await toggle.textContent()) === 'Show less', 'the text opened in a later group was closed'); // textContent: the row is now below the screen, where its text is not rendered
+	await loadAllRows(page); // the batching carries on from where it was: every row once, none lost
+	assertShape(await listShape(page), expectedBatch(groups, { budget: Infinity }), 'every row after the small group was opened in place');
 });
 
 check('grouping works with filters: header counts follow them; changing the grouping keeps filters, chips, sort; changing a filter keeps grouping and sort', async ({ page, files }) => {
@@ -1404,6 +1481,134 @@ check('keep: the source keeps only the file text, in IndexedDB: no localStorage,
 		const found = readFileSync(join(VIEWER_DIR, name), 'utf8').match(/localStorage|sessionStorage|document\.cookie|caches\.|cookieStore|navigator\.storage/g);
 		assert(found === null, `${name} uses ${found?.join(', ')}`);
 	}
+});
+
+// The store's three limits: it creates the database only when asked to save, a save that gives up waiting leaves nothing
+// behind, and an answer that comes late is ignored. TIMEOUT is 3 s in store.js, so "about 3 s" is asserted as 1.5 to 4.2 s.
+
+check('keep: for a visitor who never ticks the box no database is created, not by the startup restore, a load or Forget', async ({ page, files }) => {
+	const noDatabase = async (when) => assert(JSON.stringify(await databaseNames(page)) === '[]', `${when}: the browser has the databases ${JSON.stringify(await databaseNames(page))}`);
+	await settleRestore(page); // the restore at startup has run, and so has one more load
+	await noDatabase('after the first visit');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	assert((await page.evaluate(() => BookmarkStore.forget())) === undefined, 'Forget did not settle with undefined');
+	assert((await page.evaluate(() => BookmarkStore.load())) === null, 'load did not settle with null');
+	await noDatabase('after a file was opened and the store asked to forget and to load');
+	await page.reload();
+	await settleRestore(page);
+	await noDatabase('after a reload');
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page); // ticking the box is what makes it
+	assert(JSON.stringify(await databaseNames(page)) === JSON.stringify(['x-bookmarks-viewer@1']), `after ticking the box the databases are ${JSON.stringify(await databaseNames(page))}`);
+});
+
+check('keep: after Forget the database may remain, but it holds no key and no connection is left open', async ({ page, files }) => {
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page);
+	const kept = await storedShape(page);
+	assert(JSON.stringify(kept) === JSON.stringify({ stores: ['files'], keys: ['last-export'] }), `the database holds ${JSON.stringify(kept)} after keeping`);
+	await page.click('#forget-file');
+	await waitForStored(page, null, 'after Forget');
+	const left = await storedShape(page);
+	assert(left === null || (JSON.stringify(left.stores) === JSON.stringify(['files']) && left.keys.length === 0), `after Forget the database holds ${JSON.stringify(left)}`);
+	assert((await deleteDatabase(page)) === false, 'a connection to the database was left open');
+});
+
+check('keep: an answer that comes after the timeout is ignored and its connection closed; the page is unaffected and a later save works', async ({ page, files, problems }) => {
+	const small = readFileSync(files.small, 'utf8');
+	await delayOpenAnswers(page);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await page.evaluate(() => { window.__openDelay = 3500; }); // from now on the page hears about a database that opened only after the store gave up
+	const ticked = Date.now();
+	await page.click('#keep-file');
+	await page.waitForFunction(() => !document.getElementById('keep-file').checked, null, { timeout: 4500 });
+	const took = Date.now() - ticked;
+	assert(took > 1500 && took < 4200, `the box was unticked after ${took} ms, expected about 3 s`);
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after the save gave up');
+	assert(!(await visible(page, '#load-message')) && (await rowCount(page)) === 30, 'giving up on the save showed a message or disturbed the file');
+	await page.waitForFunction(() => window.__lateAnswers === 1, null, { timeout: 4000 }); // the late answer has now reached the store
+	await page.waitForTimeout(200);
+	assert((await storedText(page)) === null, 'the late answer stored the file');
+	assert((await deleteDatabase(page)) === false, 'the late answer left its connection to the database open');
+	await page.evaluate(() => { window.__openDelay = 0; });
+	await keepIt(page); // a later save works (and has to make the database again)
+	assert((await storedText(page)) === small, 'a later save did not store the file');
+	assert(problems.length === 0, `problems: ${problems.join('; ')}`);
+});
+
+check('keep: a save that gives up waiting leaves nothing stored, and a reload shows the chooser', async ({ page, files }) => {
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await holdStore(page, 4000); // another connection keeps the store busy, so the save is queued behind it
+	const ticked = Date.now();
+	await page.click('#keep-file');
+	await page.waitForFunction(() => !document.getElementById('keep-file').checked, null, { timeout: 4500 });
+	const took = Date.now() - ticked;
+	assert(took > 1500 && took < 4200, `the box was unticked after ${took} ms, expected about 3 s`);
+	await page.evaluate(() => window.__released); // the other connection lets go: a save still waiting would be written now
+	await page.waitForTimeout(500);
+	assert((await storedText(page)) === null, 'the save said it failed, and the file was stored all the same');
+	await page.reload();
+	await settleRestore(page);
+	assert((await visible(page, '#drop-zone')) && !(await visible(page, '#viewer')), 'a reload restored a file whose save had given up');
+});
+
+check('keep: load and Forget that never get an answer settle in about 3 seconds, as a save does', async ({ page }) => {
+	await breakIndexedDb(page, 'never');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const times = await page.evaluate(async () => {
+		const timed = async (call) => {
+			const start = performance.now();
+			const value = await call();
+			return { ms: performance.now() - start, value: value === undefined ? 'undefined' : value };
+		};
+		return Promise.all([timed(() => BookmarkStore.load()), timed(() => BookmarkStore.forget()), timed(() => BookmarkStore.save('text'))]);
+	});
+	for (const [name, { ms }] of [['load', times[0]], ['forget', times[1]], ['save', times[2]]]) assert(ms > 1500 && ms < 4200, `${name} settled after ${Math.round(ms)} ms, expected about 3 s`);
+	assert(JSON.stringify(times.map((entry) => entry.value)) === JSON.stringify([null, 'undefined', false]), `the answers were ${JSON.stringify(times.map((entry) => entry.value))}`);
+});
+
+check('keep: an error while creating the database is silent and leaves no half-built database; a later save works', async ({ page, files, problems }) => {
+	const small = readFileSync(files.small, 'utf8');
+	await deleteDatabase(page); // a database the first visit made would hide the failure: the next open must have to make one
+	await breakIndexedDb(page, 'create-throws');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await page.click('#keep-file');
+	await page.waitForFunction(() => !document.getElementById('keep-file').checked, null, { timeout: 4500 });
+	await assertKeepUi(page, { control: true, checked: false, status: '', forget: false }, 'after the save failed');
+	assert(!(await visible(page, '#load-message')) && (await text(page, '#notices')) === '' && (await rowCount(page)) === 30, 'the failed save showed a message or disturbed the file');
+	assert(JSON.stringify(await databaseNames(page)) === '[]', `a half-built database was left behind: ${JSON.stringify(await databaseNames(page))}`);
+	await page.evaluate(() => { IDBDatabase.prototype.createObjectStore = window.__createObjectStore; }); // the cause is gone
+	await keepIt(page);
+	assert((await storedText(page)) === small, 'a save after the failure did not store the file');
+	assert(problems.length === 0, `problems: ${problems.join('; ')}`);
+});
+
+check('keep: at 400px the keep row and the chooser\'s saved-file line fit without sideways scrolling', async ({ page, files }) => {
+	await page.setViewportSize({ width: 400, height: 900 });
+	const sideways = (selector) =>
+		page.evaluate((root) => {
+			const nodes = [...document.querySelectorAll(`${root}, ${root} *`)].filter((node) => node.checkVisibility());
+			const wide = nodes.filter((node) => node.getBoundingClientRect().width > innerWidth || node.getBoundingClientRect().right > innerWidth + 0.5 || node.getBoundingClientRect().left < -0.5);
+			return { shown: nodes.length, wide: wide.map((node) => node.id || node.className || node.tagName), page: document.documentElement.scrollWidth, width: innerWidth };
+		}, selector);
+	await chooseFile(page, files.small);
+	await waitForRows(page, 30);
+	await keepIt(page); // ticked: the status and "Forget" show too, the widest the row gets
+	let fit = await sideways('#keep');
+	assert(fit.shown >= 5, `only ${fit.shown} visible elements in the keep row`);
+	assert(fit.wide.length === 0 && fit.page <= fit.width, `at 400px the keep row has ${fit.wide} past the screen (page ${fit.page}px wide of ${fit.width}px)`);
+	await page.click('#open-another');
+	fit = await sideways('#saved-file');
+	assert(fit.shown >= 3, `only ${fit.shown} visible elements in the saved-file line`);
+	assert(fit.wide.length === 0 && fit.page <= fit.width, `at 400px the saved-file line has ${fit.wide} past the screen (page ${fit.page}px wide of ${fit.width}px)`);
 });
 
 check(

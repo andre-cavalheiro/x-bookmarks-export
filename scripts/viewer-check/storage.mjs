@@ -90,6 +90,51 @@ export const seedStored = (page, value) =>
 		value,
 	);
 
+// The databases this origin has, as name@version, listed without opening any of them (so none is created by looking).
+export const databaseNames = (page) => page.evaluate(async () => (await indexedDB.databases()).map((entry) => `${entry.name}@${entry.version}`));
+
+// The object stores and the keys in the viewer's database, read the way storedText reads: null when there is no database.
+export const storedShape = (page) =>
+	page.evaluate(
+		() =>
+			new Promise((resolve) => {
+				const open = indexedDB.open('x-bookmarks-viewer');
+				open.onupgradeneeded = () => open.transaction.abort(); // there is no such database yet: do not create it
+				open.onerror = () => resolve(null);
+				open.onsuccess = () => {
+					const db = open.result;
+					const stores = [...db.objectStoreNames];
+					if (!stores.includes('files')) {
+						db.close();
+						resolve({ stores, keys: [] });
+						return;
+					}
+					const request = db.transaction('files').objectStore('files').getAllKeys();
+					request.onsuccess = () => {
+						db.close();
+						resolve({ stores, keys: request.result });
+					};
+					request.onerror = () => {
+						db.close();
+						resolve(null);
+					};
+				};
+			}),
+	);
+
+// Deletes the viewer's database, if there is one, so the next open has to make it. Resolves true when the delete was blocked,
+// which means a connection to the database was left open.
+export const deleteDatabase = (page) =>
+	page.evaluate(
+		() =>
+			new Promise((resolve) => {
+				const request = indexedDB.deleteDatabase('x-bookmarks-viewer');
+				request.onblocked = () => resolve(true);
+				request.onsuccess = () => resolve(false);
+				request.onerror = () => resolve(null);
+			}),
+	);
+
 // After a reload: lets the startup restore run its course, so "nothing was restored" can be asserted.
 export async function settleRestore(page) {
 	await page.evaluate(() => BookmarkStore.load());
@@ -113,6 +158,66 @@ export const slowStore = (page, { load = 0, save = 0 }) =>
 		{ load, save },
 	);
 
+// From the next page load on: while window.__openDelay is above 0, the answer to indexedDB.open reaches the page's own handler
+// that many milliseconds late. The database itself opens at once, so its connection stays open until that handler lets go of
+// it. window.__lateAnswers counts the late handlers that have run.
+export const delayOpenAnswers = (page) =>
+	page.addInitScript(() => {
+		window.__openDelay = 0;
+		window.__lateAnswers = 0;
+		const realOpen = indexedDB.open.bind(indexedDB);
+		indexedDB.open = (...args) => {
+			const request = realOpen(...args);
+			return new Proxy(request, {
+				get: (target, name) => (typeof target[name] === 'function' ? target[name].bind(target) : target[name]),
+				set: (target, name, value) => {
+					const delay = window.__openDelay;
+					if (name === 'onsuccess' && typeof value === 'function' && delay > 0) {
+						target.onsuccess = (event) =>
+							setTimeout(() => {
+								window.__lateAnswers += 1;
+								value.call(request, event);
+							}, delay);
+					} else {
+						target[name] = value;
+					}
+					return true;
+				},
+			});
+		};
+	});
+
+// Holds the viewer's store busy from the page itself for `ms` milliseconds (creating the database if it is missing): a
+// read-write transaction that keeps asking for more, so another write has to wait its turn behind it. Resolves once the hold
+// has begun; `window.__released` is a promise that settles when it ends and the connection is closed.
+export const holdStore = (page, ms) =>
+	page.evaluate(
+		(duration) =>
+			new Promise((resolve, reject) => {
+				const open = indexedDB.open('x-bookmarks-viewer', 1);
+				open.onupgradeneeded = () => open.result.createObjectStore('files');
+				open.onerror = () => reject(open.error);
+				open.onsuccess = () => {
+					const db = open.result;
+					const transaction = db.transaction('files', 'readwrite');
+					const store = transaction.objectStore('files');
+					const until = performance.now() + duration;
+					const keepBusy = () => {
+						if (performance.now() < until) store.get('last-export').onsuccess = keepBusy; // each answer asks again, so the transaction stays open
+					};
+					window.__released = new Promise((released) => {
+						transaction.oncomplete = () => {
+							db.close();
+							released();
+						};
+					});
+					keepBusy();
+					resolve();
+				};
+			}),
+		ms,
+	);
+
 // Makes IndexedDB fail in one way, on the next page load.
 export const breakIndexedDb = (page, mode) =>
 	page.addInitScript((how) => {
@@ -126,6 +231,10 @@ export const breakIndexedDb = (page, mode) =>
 		else if (how === 'open-error') indexedDB.open = answers('onerror');
 		else if (how === 'blocked') indexedDB.open = answers('onblocked');
 		else if (how === 'never') indexedDB.open = () => ({}); // a request that never answers
+		else if (how === 'create-throws') {
+			window.__createObjectStore = IDBDatabase.prototype.createObjectStore; // the cause can be taken away again from the check
+			IDBDatabase.prototype.createObjectStore = function () { throw new DOMException('refused by the check', 'ConstraintError'); };
+		}
 		else if (how === 'quota-throws') IDBObjectStore.prototype.put = function () { throw new DOMException('refused by the check', 'QuotaExceededError'); };
 		else if (how === 'quota-aborts') {
 			const put = IDBObjectStore.prototype.put; // the real put, then the transaction fails the way a full disk makes it fail

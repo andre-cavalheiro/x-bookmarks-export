@@ -60,6 +60,27 @@ export function groupsExport() {
 	};
 }
 
+// Seven bookmarks for sorting by author: names, authors with no full name (the handle stands in), a blank full name, and
+// two bookmarks with no author at all (s1 has no tweetBy, s5 an empty one). Those two have no name to sort by.
+export function authorSortExport() {
+	const post = (id, position, fullText, tweetBy) => ({ id, position, fullText, ...(tweetBy === undefined ? {} : { tweetBy }) });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [
+			post('s1', 0, 'No author at all'),
+			post('s2', 1, 'No full name, handle zed', { userName: 'zed' }),
+			post('s3', 2, 'A full name', { userName: 'alice', fullName: 'Alice Archer' }),
+			post('s4', 3, 'A blank full name', { userName: 'bob', fullName: '   ' }),
+			post('s5', 4, 'An empty author', { userName: '', fullName: '' }),
+			post('s6', 5, 'No full name, handle dave', { userName: 'dave' }),
+			post('s7', 6, 'A full name far down the alphabet', { userName: 'amy', fullName: 'Zoe Zhang' }),
+		],
+	};
+}
+
 // 120 authors with one post each, for the author list's limit of 50.
 function authorsExport() {
 	const number = (i) => String(i).padStart(3, '0');
@@ -87,6 +108,7 @@ export function writeFiles(dir) {
 		links: write('links.json', linksExport()),
 		groups: write('groups.json', groupsExport()),
 		authors: write('authors.json', authorsExport()),
+		authorSort: write('author-sort.json', authorSortExport()),
 		partial: write('partial.json', partial),
 		newer: write('newer.json', { ...makeExport({ count: 30, seed: 4 }), schemaVersion: 2 }),
 		invalidJson: write('broken.json', '{"bookmarks": [ {"id": "1", '),

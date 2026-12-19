@@ -20,6 +20,15 @@
 	const MOST_FIRST = ['Most first', 'Fewest first'];
 	const DIRECTION_LABELS = { bookmarked: NEWEST_FIRST, date: NEWEST_FIRST, likes: MOST_FIRST, views: MOST_FIRST, author: ['A to Z', 'Z to A'] };
 
+	// How the list is arranged when a file is shown: in the order bookmarked, not grouped, no group closed.
+	function defaultArrangement() {
+		return {
+			sort: { key: 'bookmarked', reversed: false },
+			group: 'none', // one of GROUP_KEYS
+			collapsed: new Set(), // keys of the groups the user closed, for the grouping now selected
+		};
+	}
+
 	const state = {
 		data: null, // the loaded export, from BookmarkLogic.loadExport
 		isExample: false,
@@ -34,9 +43,7 @@
 		authorNames: new Map(), // handle -> display name, for chips
 		authorText: new Map(), // handle -> normalized name and handle, for the author finder
 		searchTimer: 0,
-		sort: { key: 'bookmarked', reversed: false },
-		group: 'none', // one of GROUP_KEYS
-		collapsed: new Set(), // keys of the groups the user closed, for the grouping now selected
+		...defaultArrangement(), // sort, group, collapsed
 		groups: [], // what the list shows: each group from BookmarkLogic.groupItems with its <section> and rows <div> once drawn
 		cursor: { group: 0, item: 0 }, // the next item to render
 		loadToken: 0, // so a slow read of an older file cannot replace a newer one
@@ -253,9 +260,7 @@
 		els.viewer.hidden = false;
 		renderHeader();
 		buildPanel();
-		state.sort = { key: 'bookmarked', reversed: false };
-		state.group = 'none';
-		state.collapsed = new Set();
+		Object.assign(state, defaultArrangement());
 		refreshResults();
 		window.scrollTo(0, 0);
 		els.viewerTitle.focus({ preventScroll: true });
@@ -454,10 +459,17 @@
 		els.listEnd.hidden = !hasMoreRows();
 	}
 
-	// Puts the rows of a group back. The groups after it are taken off the page and come back, a batch at a time, as the
-	// list is scrolled; everything above stays as it is, so the page does not jump.
+	// Puts the rows of a group back. A group of one batch or less goes back where it was: the groups after it, what is
+	// opened in them and the cursor stay as they are. A bigger group takes the later groups off the page, and they come back,
+	// a batch at a time, as the list is scrolled; everything above stays as it is, so the page does not jump.
 	function openRows(group) {
 		const index = state.groups.indexOf(group);
+		if (group.items.length <= BATCH_SIZE && index < state.cursor.group) {
+			const rows = group.items.map(renderRow);
+			group.rows.append(...rows);
+			settleClamps(rows);
+			return;
+		}
 		for (const later of state.groups.slice(index + 1)) {
 			later.section?.remove();
 			later.section = later.rows = null;
