@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Rettiwt } from 'rettiwt-api';
 import { toApiKey } from '../src/credentials.js';
-import { run } from '../src/cli.js';
+import { run, VIEWER_URL } from '../src/cli.js';
 import { fakeX, rawTweet, LONG_TEXT } from '../test-helpers/fixtures.js';
 
 const failure = (status, message = `X said ${status}`) => Object.assign(new Error(message), { status });
@@ -183,6 +183,59 @@ test('prints help', async () => {
 	assert.equal(code, 0);
 	assert.match(out, /--out/);
 	assert.match(out, /API_KEY/);
+});
+
+test('help mentions the viewer and where to find it', async () => {
+	const { out } = await runCli(['--help']);
+
+	assert.match(out, /viewer/i);
+	assert.ok(out.includes(VIEWER_URL), out);
+});
+
+test('the viewer link is a plain https address', () => {
+	assert.match(VIEWER_URL, /^https:\/\/[^\s]+$/);
+});
+
+test('after a complete export, points to the viewer and says the file is not uploaded', async () => {
+	const { code, out, file } = await runCli([]);
+
+	assert.equal(code, 0);
+	const lines = out.split('\n');
+	const saved = lines.findIndex((line) => line.startsWith('Saved '));
+	assert.notEqual(saved, -1, out);
+	assert.equal(lines[saved + 1], `View your bookmarks: ${VIEWER_URL}`);
+	assert.equal(lines[saved + 2], `Drop ${file} on that page. It is read in your browser and never uploaded.`);
+});
+
+test('does not point to the viewer after a partial export', async () => {
+	const x = fakeX({
+		tweets,
+		bookmarkIds: ['1003', '1002', '1001'],
+		failWhen: (resource, args) => (resource === 'USER_BOOKMARKS' && args.cursor ? failure(429, 'Rate limit exceeded') : undefined),
+	});
+
+	const { code, out, err } = await runCli([], { x });
+
+	assert.equal(code, 1);
+	for (const text of [out, err]) {
+		assert.doesNotMatch(text, /View your bookmarks/);
+		assert.doesNotMatch(text, /Drop /);
+		assert.ok(!text.includes(VIEWER_URL), text);
+	}
+});
+
+test('does not point to the viewer when there is no export at all', async () => {
+	const rejected = await runCli([], { details: async () => { throw failure(401); } });
+	const noKey = await runCli([], { env: {} });
+	const badOption = await runCli(['--page-size', '0']);
+
+	for (const { code, out, err } of [rejected, noKey, badOption]) {
+		assert.notEqual(code, 0);
+		for (const text of [out, err]) {
+			assert.doesNotMatch(text, /View your bookmarks/);
+			assert.ok(!text.includes(VIEWER_URL), text);
+		}
+	}
 });
 
 test('complains about options it does not know', async () => {

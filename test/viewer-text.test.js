@@ -412,27 +412,55 @@ test('linkify: gives the same segments as the plain first version, for thousands
 	for (const input of HOSTILE) assert.deepEqual(logic.linkify(input), referenceLinkify(input), JSON.stringify(input));
 });
 
-test('linkify: a post of thousands of "https://[" that never make an address is read in linear time', { timeout: 20000 }, () => {
-	// 45,000 characters of one shape the reviewer found slow: a failed address at every "https://", each running to the end.
+test('linkify: a post of thousands of "https://[" that never make an address is read in linear time', { timeout: 120000 }, () => {
+	// Shapes the reviewer found slow: a failed address at every "https://", each running to the end of the text. Reading
+	// them in linear time means doubling the text about doubles the time (a ratio near 2); a quadratic version takes four
+	// times as long or more (the first version of linkify measured 6.6). The check compares the two times with each other,
+	// never with a wall clock, so a slow machine does not fail it.
 	const shapes = {
-		'https://[ x5000 then ")"': 'https://['.repeat(5000) + ')',
-		'https://[ x5000 then ")" x5000': 'https://['.repeat(5000) + ')'.repeat(5000),
-		'https://[ x5000 then "." x20000': 'https://['.repeat(5000) + '.'.repeat(20000),
-		'https://(a[ x5000 then ")"': 'https://(a['.repeat(5000) + ')',
-		'https://[ ) x5000': 'https://[)'.repeat(5000),
-		'https://@[ x5000 then ")"': 'https://@['.repeat(5000) + ')',
+		'https://[ xN then ")"': (n) => 'https://['.repeat(n) + ')',
+		'https://[ xN then ")" xN': (n) => 'https://['.repeat(n) + ')'.repeat(n),
+		'https://[ xN then "." x4N': (n) => 'https://['.repeat(n) + '.'.repeat(4 * n),
+		'https://(a[ xN then ")"': (n) => 'https://(a['.repeat(n) + ')',
+		'https://[ ) xN': (n) => 'https://[)'.repeat(n),
+		'https://@[ xN then ")"': (n) => 'https://@['.repeat(n) + ')',
 	};
-	for (const [name, input] of Object.entries(shapes)) {
+	const N = 5000; // 45,000 characters or more at N, twice that at 2N
+	const MAX_RATIO = 3; // halfway between linear (about 2) and quadratic (about 4)
+	const timeOf = (input) => {
 		const started = performance.now();
-		const segments = logic.linkify(input);
-		const took = performance.now() - started;
-		assert.equal(joined(segments), input, name);
-		assert.ok(took < 100, `${name}: ${input.length} characters took ${Math.round(took)} ms (budget 100 ms)`);
+		logic.linkify(input);
+		return performance.now() - started;
+	};
+	for (const [name, build] of Object.entries(shapes)) {
+		const small = build(N);
+		const large = build(2 * N);
+		// These two calls also warm the code up, so the first timing is not the slow one.
+		assert.equal(joined(logic.linkify(small)), small, name);
+		assert.equal(joined(logic.linkify(large)), large, name);
+		// Best of a few runs of each, alternating so a noisy moment hits both. If the ratio is still too high the machine may
+		// just have been busy, so measure again: a quadratic version is over the limit every time, a linear one only now and then.
+		let ratio = Infinity;
+		let fastest = {};
+		for (let attempt = 0; attempt < 3 && !(ratio < MAX_RATIO); attempt += 1) {
+			fastest = { small: Infinity, large: Infinity };
+			for (let round = 0; round < 3; round += 1) {
+				fastest.small = Math.min(fastest.small, timeOf(small));
+				fastest.large = Math.min(fastest.large, timeOf(large));
+			}
+			ratio = fastest.large / fastest.small;
+		}
+		assert.ok(
+			ratio < MAX_RATIO,
+			`${name}: ${small.length} characters took ${fastest.small.toFixed(1)} ms and ${large.length} took ${fastest.large.toFixed(1)} ms, ` +
+				`${ratio.toFixed(1)} times as long (linear is about 2, quadratic about 4 or more; limit ${MAX_RATIO})`,
+		);
 	}
-	// And the same shape ten times as long still finishes at once, which a quadratic version cannot do (it takes minutes).
+	// And the same shape ten times as long still finishes, which a quadratic version could not do in any useful time (it
+	// would need minutes). The limit is far above what it needs, so only that kind of blow-up fails it.
 	const started = performance.now();
 	assert.equal(joined(logic.linkify('https://['.repeat(50000) + ')')).length, 450001);
-	assert.ok(performance.now() - started < 1000, `450,000 characters took ${Math.round(performance.now() - started)} ms (budget 1000 ms)`);
+	assert.ok(performance.now() - started < 10000, `450,000 characters took ${Math.round(performance.now() - started)} ms (limit 10000 ms)`);
 });
 
 // ---- highlightRanges ---------------------------------------------------------------------------------------------
