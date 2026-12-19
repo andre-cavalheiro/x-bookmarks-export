@@ -1,6 +1,6 @@
 # Bookmarks viewer: design
 
-Status: draft, waiting for approval. Nothing in this document is built yet.
+Status: implemented on the branch `2026-12-19-bookmarks-viewer`. Where the build differs from this design, the last section, "Deviations from this design (as built)", says how.
 
 ## Intent
 
@@ -175,3 +175,15 @@ Unreadable file, wrong shape, zero bookmarks, and "no results for these filters"
 ## Left to the builder
 
 Exact visual design (within the artifact design rules), icon style, copy for messages, the folder-colour or chip styling, keyboard shortcuts, and how facet counts are computed efficiently.
+
+## Deviations from this design (as built)
+
+- **Six files, not four.** `example-data.js` (the example bookmarks) and `store.js` (keeping a file in the browser) were added to `index.html`, `styles.css`, `logic.js` and `app.js`.
+- **No media thumbnails.** Rows show media badges only ("2 photos", "1 video"), in every setting. So the note in Constraint 1 that the list shows thumbnails outside Claude does not apply. The only real images are the author avatars.
+- **Only the file's text is kept in the browser** when "Keep this file in this browser" is ticked. The filters, the sort and the grouping are not kept; each time a file is shown they start from the defaults.
+- **Avatar images are the one network request the page makes.** An avatar `<img>` is created only for an https address on twimg.com or one of its subdomains, so this is an exception to "The page makes no network requests of its own" in Safety, and only to those hosts. After five failures in a row (as in Claude, where remote images are blocked) no more are tried and the initials stay.
+- **Filter panel layout.** Above 880 px wide the panel is a sidebar beside the list. Narrower than that, the panel folds behind a "Filters" button above the list.
+- **The viewer link is a private artifact for now.** The link in the CLI output and the README (Delivery steps 3 and 4) was added before the owner shared the artifact, so it opens only for the owner until it is shared. The README says that the hosted viewer is a Claude artifact and that the copy in `viewer/` can be opened from disk instead.
+- **Two behaviours were added after the final review of the build.**
+  - HTML entities in post text: X gives the text of a post HTML-escaped, so `&amp;`, `&lt;` and `&gt;` in the text of a post and of a quoted post are turned back into `&`, `<` and `>` for display and search. Each entity is read once (`&amp;lt;` reads as `&lt;`). The text is still put on the page only as text, never as markup.
+  - Host allowlists for addresses in the file: "Open on X" uses an address from the file only when it is https and on x.com or twitter.com (or a subdomain of either). Otherwise it links to `https://x.com/i/status/<id>` when the post id is all digits, and has no link when it is not. An avatar is requested only from twimg.com or a subdomain of it.
