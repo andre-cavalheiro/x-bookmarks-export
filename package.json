@@ -2,6 +2,7 @@
   "name": "x-bookmarks-export",
   "version": "0.1.0",
   "description": "Export all of your X (Twitter) bookmarks, with folders and full long-post text, to a single JSON file.",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "x-bookmarks-export": "bin/export-bookmarks.js"

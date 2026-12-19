@@ -161,3 +161,7 @@ npm test        # runs offline, no X account needed
 **When X changes something and the export breaks.** Rettiwt hard-codes X's internal endpoints, so this will happen from time to time. Check whether a newer `rettiwt-api` exists, change the **exact** version in `package.json`, run `npm test`, then do a real export before telling anyone to update. Keep `schemaVersion` the same unless the output layout changes.
 
 **Not yet verified against live X:** very large collections (thousands), the default page size of 100, and folder exports. Try a real export before announcing this to users.
+
+## License
+
+[MIT](LICENSE)
