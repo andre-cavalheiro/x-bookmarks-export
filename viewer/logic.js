@@ -472,37 +472,50 @@
 
 	const TRAILING_PUNCTUATION = '.,;:!?]}'; // always left outside a link; ')' is handled separately, see trimAddress
 	const WORD_CHARACTER = /^[\p{L}\p{N}\p{M}_]$/u; // a link cannot start straight after one of these ("nothttps://x.com")
+	const SCHEME_LENGTH = 'https://'.length;
 
-	// The end of the address that starts at `start` and runs to `end`, with trailing punctuation cut off. A ")" is cut
-	// only while the address has more ")" than "(", so "https://en.wikipedia.org/wiki/Foo_(bar)" keeps its last
-	// parenthesis but "(see https://a.com/x)" does not.
-	function trimAddress(text, start, end) {
-		let open = -1; // the "(" and ")" still in the address, counted the first time a ")" ends it
-		let close = 0;
-		while (end > start) {
-			const last = text[end - 1];
-			if (last === ')') {
-				if (open < 0) {
-					open = 0;
-					for (let i = start; i < end; i += 1) {
-						if (text[i] === '(') open += 1;
-						else if (text[i] === ')') close += 1;
-					}
-				}
-				if (close <= open) break;
-				close -= 1;
-			} else if (!TRAILING_PUNCTUATION.includes(last)) {
-				break;
-			}
-			end -= 1;
-		}
-		return end;
+	// A run of text with no whitespace, markup or quote in it, from the first "https://" tried in it to where it stops. Every
+	// "https://" inside the run is tried against the same end, so what depends only on the run is worked out once, and the
+	// cost of trying all of them does not grow with the length of the run each time (thousands of "https://[" in a row).
+	// `tailStart` is where the run's last stretch of punctuation and ")" begins; the rest is filled in when first needed.
+	function addressRun(text, from, end) {
+		let tailStart = end;
+		while (tailStart > from && (text[tailStart - 1] === ')' || TRAILING_PUNCTUATION.includes(text[tailStart - 1]))) tailStart -= 1;
+		return { from, end, tailStart, closers: null, balance: null };
 	}
 
-	// True when `value` parses as an https URL.
-	function isHttpsUrl(value) {
+	// The end of the address that starts at `start` and runs to the end of its run, with trailing punctuation cut off. A ")"
+	// is cut only while the address has more ")" than "(", so "https://en.wikipedia.org/wiki/Foo_(bar)" keeps its last
+	// parenthesis but "(see https://a.com/x)" does not. Same result as taking characters off the end one at a time and
+	// counting the parentheses of the whole address, in constant time: the stretch at the end holds only punctuation and
+	// ")", so how many of its ")" go is worked out from the surplus of ")" before it (a running total kept for the run).
+	function trimAddress(text, run, start) {
+		const { from, end, tailStart } = run;
+		if (tailStart === end) return end;
+		if (run.closers === null) {
+			run.closers = [];
+			for (let i = tailStart; i < end; i += 1) if (text[i] === ')') run.closers.push(i);
+		}
+		const { closers } = run;
+		if (closers.length === 0) return tailStart; // punctuation only: all of it goes
+		if (run.balance === null) {
+			run.balance = new Int32Array(tailStart - from + 1); // balance[i]: ")" minus "(" in the run's first i characters
+			for (let i = from; i < tailStart; i += 1) run.balance[i - from + 1] = run.balance[i - from] + (text[i] === ')' ? 1 : text[i] === '(' ? -1 : 0);
+		}
+		const surplus = run.balance[tailStart - from] - run.balance[start - from] + closers.length; // ")" minus "(" from `start` to the end
+		const kept = closers.length - Math.min(closers.length, Math.max(0, surplus));
+		return kept === 0 ? tailStart : closers[kept - 1] + 1;
+	}
+
+	// Whether text[start, end) parses as an https URL. Only the part up to the end of the host and port can make it fail (a path,
+	// query or fragment never does), so only that is given to the parser: the parser reads whatever it is given, and the same
+	// long run would otherwise be read again for each "https://" in it. After "https://" the parser skips any more "/" and "\".
+	function isHttpsUrl(text, start, end) {
+		let hostEnd = start + SCHEME_LENGTH;
+		while (hostEnd < end && (text[hostEnd] === '/' || text[hostEnd] === '\\')) hostEnd += 1;
+		while (hostEnd < end && !'/\\?#'.includes(text[hostEnd])) hostEnd += 1;
 		try {
-			return new URL(value).protocol === 'https:';
+			return new URL(text.slice(start, hostEnd)).protocol === 'https:';
 		} catch {
 			return false;
 		}
@@ -513,7 +526,8 @@
 	// links; whatever else is in the text ("http://", "javascript:", "data:", markup) stays plain text. The address
 	// stops at whitespace, "<", ">", quotes or a backtick, so a link can never carry markup, and trailing
 	// punctuation is left outside (a ")" only when it has no "(" to close). A link starts at the beginning of the
-	// text or after a character that is not a letter (with its accents), digit or underscore.
+	// text or after a character that is not a letter (with its accents), digit or underscore. The time it takes grows
+	// with the length of the text, however many "https://" there are: a text of thousands of them is read at once.
 	api.linkify = function linkify(text) {
 		if (typeof text !== 'string') return [];
 		const segments = [];
@@ -521,7 +535,7 @@
 		const addressEnd = /[\s<>"'`\p{Cc}]/gu; // whitespace, markup and quote characters, and control characters end an address
 		let plainFrom = 0; // where the plain text not yet in `segments` begins
 		let from = 0; // where to look for the next "https://"
-		let runEnd = -1; // the end of the address that the last "https://" found would run to; shared by those inside it
+		let run = null; // the address that the last "https://" found would run to; shared by those inside it
 		for (;;) {
 			scheme.lastIndex = from;
 			const found = scheme.exec(text);
@@ -532,13 +546,13 @@
 			const before = start === 0 ? '' : [...text.slice(Math.max(0, start - 2), start)].pop(); // the whole character
 			if (before !== '' && WORD_CHARACTER.test(before)) continue;
 
-			if (start >= runEnd) {
+			if (run === null || start >= run.end) {
 				addressEnd.lastIndex = start;
 				const stop = addressEnd.exec(text);
-				runEnd = stop === null ? text.length : stop.index;
+				run = addressRun(text, start, stop === null ? text.length : stop.index);
 			}
-			const end = trimAddress(text, start, runEnd);
-			if (!isHttpsUrl(text.slice(start, end))) continue;
+			const end = trimAddress(text, run, start);
+			if (!isHttpsUrl(text, start, end)) continue;
 
 			if (plainFrom < start) segments.push({ type: 'text', value: text.slice(plainFrom, start) });
 			segments.push({ type: 'link', value: text.slice(start, end) });

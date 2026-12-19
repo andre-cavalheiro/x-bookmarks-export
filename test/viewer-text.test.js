@@ -330,6 +330,111 @@ test('linkify: very long and repetitive text is handled quickly', { timeout: 100
 	}
 });
 
+// The first version of linkify, kept as a reference: slow on some shapes (it counted the parentheses of the whole address and
+// had the URL parser read the whole address again for each "https://" inside one run), but plainly right. The fast version must
+// give the same segments for every input.
+function referenceLinkify(text) {
+	const TRAILING = '.,;:!?]}';
+	const WORD = /^[\p{L}\p{N}\p{M}_]$/u;
+	const trim = (start, end) => {
+		let open = -1;
+		let close = 0;
+		while (end > start) {
+			const last = text[end - 1];
+			if (last === ')') {
+				if (open < 0) {
+					open = 0;
+					for (let i = start; i < end; i += 1) {
+						if (text[i] === '(') open += 1;
+						else if (text[i] === ')') close += 1;
+					}
+				}
+				if (close <= open) break;
+				close -= 1;
+			} else if (!TRAILING.includes(last)) {
+				break;
+			}
+			end -= 1;
+		}
+		return end;
+	};
+	const isHttps = (value) => {
+		try {
+			return new URL(value).protocol === 'https:';
+		} catch {
+			return false;
+		}
+	};
+	const segments = [];
+	const scheme = /https:\/\//gi;
+	const addressEnd = /[\s<>"'`\p{Cc}]/gu;
+	let plainFrom = 0;
+	let from = 0;
+	let runEnd = -1;
+	for (;;) {
+		scheme.lastIndex = from;
+		const found = scheme.exec(text);
+		if (found === null) break;
+		const start = found.index;
+		from = start + 1;
+		const before = start === 0 ? '' : [...text.slice(Math.max(0, start - 2), start)].pop();
+		if (before !== '' && WORD.test(before)) continue;
+		if (start >= runEnd) {
+			addressEnd.lastIndex = start;
+			const stop = addressEnd.exec(text);
+			runEnd = stop === null ? text.length : stop.index;
+		}
+		const end = trim(start, runEnd);
+		if (!isHttps(text.slice(start, end))) continue;
+		if (plainFrom < start) segments.push({ type: 'text', value: text.slice(plainFrom, start) });
+		segments.push({ type: 'link', value: text.slice(start, end) });
+		plainFrom = end;
+		from = end;
+	}
+	if (plainFrom < text.length) segments.push({ type: 'text', value: text.slice(plainFrom) });
+	return segments;
+}
+
+test('linkify: gives the same segments as the plain first version, for thousands of strings built from awkward pieces', () => {
+	// Pieces that make several "https://" inside one run, with parentheses, brackets, slashes, "@" and ports around them, and
+	// trailing punctuation: the cases where the speed-up could part from the plain version.
+	const pieces = [
+		'https://', 'HTTPS://', 'https://', 'https://', 'http://', '//', '/', '\\', '?', '#', '@', ':', ':80', ':99999', '.', ',', ';', '!', '(', ')', '(', ')', ')', '[', ']', '{', '}',
+		'a', 'a.com', 'x', '_', '1', '%', '%zz', '&', '=', '"', "'", ' ', '\n', '\u0000', 'é', '日', '😀', '\u0301', '[::1]', '[bad', '127.0.0.1', 'user:pw',
+	];
+	const random = seeded(2024);
+	for (let n = 0; n < 30000; n += 1) {
+		let input = '';
+		const count = 1 + Math.floor(random() * 30);
+		for (let i = 0; i < count; i += 1) input += pieces[Math.floor(random() * pieces.length)];
+		assert.deepEqual(logic.linkify(input), referenceLinkify(input), JSON.stringify(input));
+	}
+	for (const input of HOSTILE) assert.deepEqual(logic.linkify(input), referenceLinkify(input), JSON.stringify(input));
+});
+
+test('linkify: a post of thousands of "https://[" that never make an address is read in linear time', { timeout: 20000 }, () => {
+	// 45,000 characters of one shape the reviewer found slow: a failed address at every "https://", each running to the end.
+	const shapes = {
+		'https://[ x5000 then ")"': 'https://['.repeat(5000) + ')',
+		'https://[ x5000 then ")" x5000': 'https://['.repeat(5000) + ')'.repeat(5000),
+		'https://[ x5000 then "." x20000': 'https://['.repeat(5000) + '.'.repeat(20000),
+		'https://(a[ x5000 then ")"': 'https://(a['.repeat(5000) + ')',
+		'https://[ ) x5000': 'https://[)'.repeat(5000),
+		'https://@[ x5000 then ")"': 'https://@['.repeat(5000) + ')',
+	};
+	for (const [name, input] of Object.entries(shapes)) {
+		const started = performance.now();
+		const segments = logic.linkify(input);
+		const took = performance.now() - started;
+		assert.equal(joined(segments), input, name);
+		assert.ok(took < 100, `${name}: ${input.length} characters took ${Math.round(took)} ms (budget 100 ms)`);
+	}
+	// And the same shape ten times as long still finishes at once, which a quadratic version cannot do (it takes minutes).
+	const started = performance.now();
+	assert.equal(joined(logic.linkify('https://['.repeat(50000) + ')')).length, 450001);
+	assert.ok(performance.now() - started < 1000, `450,000 characters took ${Math.round(performance.now() - started)} ms (budget 1000 ms)`);
+});
+
 // ---- highlightRanges ---------------------------------------------------------------------------------------------
 
 test('highlightRanges: finds a word ignoring case and accents, with ranges on the original text', () => {
