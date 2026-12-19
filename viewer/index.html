@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Bookmarks viewer</title>
+	<meta name="claude:search" content="A viewer for X (Twitter) bookmarks exported with x-bookmarks-export. Drop or choose your bookmarks.json and read every bookmark in one quiet list, with authors, dates, quoted posts, media, links and folders; the file is read in the browser and never uploaded. A built-in example shows what an export looks like. Also known as a bookmarks browser or bookmark export reader.">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<link rel="icon" href="data:,">
+	<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+	<main id="app">
+		<section id="chooser" aria-labelledby="chooser-title">
+			<h1 id="chooser-title">Bookmarks viewer</h1>
+			<div id="drop-zone">
+				<p class="lead">Drop your <code>bookmarks.json</code> here, or choose it from your computer.</p>
+				<p class="hint">The file is read in this browser and never leaves it.</p>
+				<div class="actions">
+					<button id="choose-file" class="button primary" type="button">Choose file</button>
+					<input id="file-input" class="visually-hidden" type="file" accept=".json,application/json" tabindex="-1" aria-label="Choose bookmarks.json">
+					<button id="example" class="button" type="button">See an example</button>
+				</div>
+			</div>
+			<p id="load-message" role="alert" hidden></p>
+		</section>
+
+		<section id="viewer" aria-labelledby="viewer-title" hidden>
+			<header id="viewer-header">
+				<div class="title-line">
+					<h1 id="viewer-title">Bookmarks</h1>
+					<span id="example-label" hidden>Example data</span>
+				</div>
+				<p id="summary"></p>
+				<button id="open-another" class="button" type="button">Open another file</button>
+			</header>
+			<p id="partial-banner" role="alert" hidden></p>
+			<div id="notices" role="status"></div>
+			<p id="empty" hidden></p>
+			<div id="list"></div>
+			<div id="list-end" hidden>
+				<button id="show-more" class="button" type="button">Show more bookmarks</button>
+			</div>
+		</section>
+	</main>
+
+	<script src="logic.js"></script>
+	<script src="example-data.js"></script>
+	<script src="app.js"></script>
+</body>
+</html>
