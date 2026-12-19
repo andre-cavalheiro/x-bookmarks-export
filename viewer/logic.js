@@ -28,6 +28,16 @@
 			.trim();
 	};
 
+	// X writes "&", "<" and ">" in a post's text as "&amp;", "&lt;" and "&gt;" (the text arrives HTML-escaped, and the export
+	// keeps it as it came). This turns exactly those three back, in one pass over the text so that each entity is read once:
+	// "&amp;lt;" is the text "&lt;", never "<". Nothing else is decoded. The result is only ever put on the page as text
+	// (textContent and text nodes), never as markup, so a decoded "<b>" is just those three characters. Anything but a string
+	// gives ''.
+	const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&' };
+	api.decodeEntities = function decodeEntities(text) {
+		return typeof text === 'string' ? text.replace(/&(?:lt|gt|amp);/g, (entity) => ENTITIES[entity]) : '';
+	};
+
 	// ---- derived fields ------------------------------------------------------------------------------------------
 
 	const LAST_VALID_MS = 253402300799999; // 9999-12-31T23:59:59.999Z, so the month is always 'YYYY-MM'
@@ -54,6 +64,49 @@
 		const host = parsed.hostname.replace(/\.$/, '').replace(/^www\./, '');
 		return host === '' ? null : host;
 	}
+
+	// The file is not trusted, so an address from it is used for a link or a picture only when its host is one we expect. The
+	// host is the one the URL parser finds (never a search for text in the address), lowercase, and it must be the domain itself
+	// or end in "." and the domain, so "notx.com", "x.com.evil.example" and "https://evil.example/x.com" do not pass.
+	const isOnDomain = (host, domain) => host === domain || host.endsWith('.' + domain);
+
+	// The value itself when it is exactly one https:// link as linkify sees it (no spaces, quotes, markup or trailing
+	// punctuation) and its host is one of `domains` or a subdomain of one; otherwise null.
+	function httpsLinkOn(value, domains) {
+		if (typeof value !== 'string') return null;
+		const segments = api.linkify(value);
+		if (segments.length !== 1 || segments[0].type !== 'link' || segments[0].value !== value) return null;
+		let parsed;
+		try {
+			parsed = new URL(value);
+		} catch {
+			return null;
+		}
+		const host = parsed.hostname.toLowerCase();
+		return parsed.protocol === 'https:' && domains.some((domain) => isOnDomain(host, domain)) ? value : null;
+	}
+
+	const POST_ID = /^\d+$/;
+
+	// Where "Open on X" goes: the first of `urls` that is an https address on x.com or twitter.com (or a subdomain of either),
+	// else https://x.com/i/status/<id> when `id` is all digits (a string, or a whole number JavaScript holds exactly), else
+	// null: no link at all. An address from the file that points anywhere else is never used.
+	api.openOnXUrl = function openOnXUrl(urls, id) {
+		for (const url of asArray(urls)) {
+			const allowed = httpsLinkOn(url, X_HOSTS);
+			if (allowed !== null) return allowed;
+		}
+		const digits = typeof id === 'number' ? (Number.isSafeInteger(id) && id >= 0 ? String(id) : '') : asString(id);
+		return POST_ID.test(digits) ? `https://x.com/i/status/${digits}` : null;
+	};
+
+	const AVATAR_HOSTS = ['twimg.com'];
+
+	// The picture address when it is an https address on twimg.com (X's picture host) or a subdomain of it, else null. The
+	// page makes no request for any other picture address.
+	api.avatarUrl = function avatarUrl(value) {
+		return httpsLinkOn(value, AVATAR_HOSTS);
+	};
 
 	const MEDIA_KINDS = ['photo', 'video', 'gif'];
 
@@ -88,7 +141,8 @@
 			}
 		}
 
-		const text = asString(post.fullText);
+		const text = api.decodeEntities(post.fullText);
+		const quotedText = quoted ? api.decodeEntities(quoted.fullText) : '';
 		const handle = asString(author.userName).toLowerCase();
 		const authorName = asString(author.fullName).trim() || asString(author.userName); // a blank name is no name
 		const ts = toTimestamp(post.createdAt);
@@ -96,6 +150,7 @@
 		return {
 			post,
 			text,
+			quotedText,
 			ts,
 			month: ts === null ? null : new Date(ts).toISOString().slice(0, 7),
 			domain,
@@ -106,8 +161,10 @@
 			handle,
 			authorName,
 			folderIds: asArray(bookmark.folderIds),
+			// The handle is there twice, with and without "@", so "alice" and "@alice" both find posts by alice (the text of a post
+			// that mentions @alice holds "@alice" too).
 			search: api.normalize(
-				[text, quoted ? asString(quoted.fullText) : '', authorName, handle, ...asArray(entities.hashtags).filter((tag) => typeof tag === 'string'), ...urls].join(' '),
+				[text, quotedText, authorName, handle, handle === '' ? '' : '@' + handle, ...asArray(entities.hashtags).filter((tag) => typeof tag === 'string'), ...urls].join(' '),
 			),
 		};
 	}
@@ -175,12 +232,14 @@
 
 	const DAY_MS = 86400000;
 
-	// The start (UTC) of a 'YYYY-MM-DD' day as epoch ms, or null if the value is not a real date in exactly that form.
+	// The start (UTC) of a 'YYYY-MM-DD' day as epoch ms, or null if the value is not a real date in exactly that form
+	// ('2024-02-30' is not). The filters and the page's date fields both use this one check.
 	function dayStart(value) {
 		if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
 		const ms = Date.parse(value + 'T00:00:00.000Z');
 		return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value ? ms : null;
 	}
+	api.dayStart = dayStart;
 
 	// Which bookmarks pass is decided by a bit mask of the filters a bookmark fails. applyFilters keeps those that fail
 	// none; facetCounts counts a bookmark toward a facet when it fails nothing but (possibly) that facet's own filter,
@@ -368,11 +427,25 @@
 
 	let languageNames; // made on first use; Intl.DisplayNames may be missing in an odd environment
 
-	// The English name of a language code ("English" for 'en'); the code itself when Intl does not know or accept it.
-	// 'und' (undetermined) is named here because Intl calls it "root". Anything but a string gives ''.
+	// Codes that Intl has no name for (it gives the code back) or names wrongly: 'und' (undetermined) is "root" to Intl, and
+	// X puts its own pseudo-codes in a post's language when there is no language to detect (a post of only a picture, only
+	// hashtags, and so on); 'zxx' is the standard code for "no linguistic content".
+	const SPECIAL_LANGUAGES = new Map([
+		['und', 'Undetermined'],
+		['qme', 'Media only'],
+		['qht', 'Hashtags only'],
+		['qam', 'Mentions only'],
+		['qct', 'Cashtags only'],
+		['qst', 'Very short'],
+		['zxx', 'No text'],
+	]);
+
+	// The English name of a language code ("English" for 'en'); the code itself when Intl does not know or accept it. The
+	// codes in SPECIAL_LANGUAGES are named there, in any case. Anything but a string gives ''.
 	api.languageLabel = function languageLabel(code) {
 		if (typeof code !== 'string') return '';
-		if (code.toLowerCase() === 'und') return 'Undetermined';
+		const special = SPECIAL_LANGUAGES.get(code.toLowerCase());
+		if (special !== undefined) return special;
 		try {
 			if (languageNames === undefined) languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 			const name = languageNames.of(code);

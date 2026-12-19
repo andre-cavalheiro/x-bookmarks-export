@@ -640,6 +640,15 @@ test('languageLabel: "und" is Undetermined, in any case', () => {
 	assert.equal(logic.languageLabel('UND'), 'Undetermined');
 });
 
+test("languageLabel: X's pseudo-codes are named in plain words, in any case", () => {
+	const names = { qme: 'Media only', qht: 'Hashtags only', qam: 'Mentions only', qct: 'Cashtags only', qst: 'Very short', zxx: 'No text' };
+	for (const [code, name] of Object.entries(names)) {
+		assert.equal(logic.languageLabel(code), name, code);
+		assert.equal(logic.languageLabel(code.toUpperCase()), name, code.toUpperCase());
+	}
+	assert.equal(logic.languageLabel('und'), 'Undetermined');
+});
+
 test('languageLabel: a code Intl does not accept or know is shown as written', () => {
 	assert.equal(logic.languageLabel('en_US'), 'en_US'); // not a valid language tag
 	assert.equal(logic.languageLabel('zzzz'), 'zzzz'); // too long for a language

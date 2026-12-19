@@ -156,7 +156,7 @@ test('an item is the bookmark plus its derived fields', () => {
 	assert.equal(item.fullText, 'Notes on how I organise my reading list.');
 	assert.equal(item.url, 'https://x.com/alice/status/1790000000000000002');
 	assert.deepEqual(Object.keys(item.x).sort(), [
-		'authorName', 'domain', 'folderIds', 'handle', 'hasLinks', 'kinds', 'lang', 'media', 'month', 'post', 'search', 'text', 'ts',
+		'authorName', 'domain', 'folderIds', 'handle', 'hasLinks', 'kinds', 'lang', 'media', 'month', 'post', 'quotedText', 'search', 'text', 'ts',
 	]);
 	assert.equal(item.x.text, 'Notes on how I organise my reading list.');
 	assert.equal(item.x.handle, 'alice');
@@ -313,6 +313,14 @@ test('search holds the normalized text, quoted text, author, handle, hashtags an
 	for (const part of ['cafe notes', 'quoted nandu words', 'alice under', 'alice_99', 'readlater', 'https://example.com/path']) {
 		assert.ok(search.includes(part), `${part} in ${search}`);
 	}
+});
+
+test('search holds the handle with its @, so "@alice" finds posts by alice', () => {
+	const { search } = loadOne({ tweetBy: author('Alice_99', 'Alice Ünder') }).x;
+	assert.ok(search.includes('@alice_99'), search);
+	assert.ok(search.includes(' alice_99 '), 'the handle without @ is still there');
+	assert.ok(!loadOne({ tweetBy: author('', 'Nameless') }).x.search.includes('@'), 'no handle, no "@"');
+	assert.ok(!loadOne({ tweetBy: undefined }).x.search.includes('@'));
 });
 
 test('search of a repost covers the original, not the reposter', () => {

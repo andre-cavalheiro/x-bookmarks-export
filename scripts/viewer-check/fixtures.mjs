@@ -218,6 +218,61 @@ function pathologicalExport() {
 	};
 }
 
+// A hand-edited file, as one received from someone else could be: addresses that lead somewhere other than X in the two places
+// the page turns an address from the file into a link or a picture ("Open on X" and the profile picture), and post text as X
+// writes it (HTML-escaped: &amp; &lt; &gt;), also in a quoted post and in a link, with one of X's pseudo-language codes.
+// Positions give a fixed order. Mallory writes the first three; the fourth and fifth are ordinary, on x.com and on
+// mobile.twitter.com; pbs.twimg.com, in the fourth, is the one picture host the page may ask.
+export const UNTRUSTED_COUNT = 8;
+export const UNTRUSTED_IDS = {
+	phish: '1790000000000000101',
+	lookalike: '1790000000000000102',
+	noId: 'not-a-number',
+	good: '1790000000000000104',
+	mobile: '1790000000000000105',
+	entities: '1790000000000000106',
+	link: '1790000000000000107',
+	double: '1790000000000000108',
+};
+export const UNTRUSTED_TEXT = 'Fish &amp; chips &lt;b&gt;bold&lt;/b&gt;'; // as it is in the file
+export const UNTRUSTED_SHOWN = 'Fish & chips <b>bold</b>'; // as it must read on the page
+export const UNTRUSTED_QUOTED_SHOWN = 'Tea & cake <i>';
+export const UNTRUSTED_LINK = 'https://example.com/?a=1&b=2'; // written "&amp;" in the file
+export const UNTRUSTED_AVATAR_HOST = 'pbs.twimg.com';
+export const UNTRUSTED_URLS = {
+	[UNTRUSTED_IDS.good]: `https://x.com/alice/status/${UNTRUSTED_IDS.good}`,
+	[UNTRUSTED_IDS.mobile]: `https://mobile.twitter.com/alice/status/${UNTRUSTED_IDS.mobile}`,
+	[UNTRUSTED_IDS.entities]: `https://x.com/bob/status/${UNTRUSTED_IDS.entities}`,
+	[UNTRUSTED_IDS.link]: `https://x.com/bob/status/${UNTRUSTED_IDS.link}`,
+	[UNTRUSTED_IDS.double]: `https://x.com/bob/status/${UNTRUSTED_IDS.double}`,
+};
+function untrustedExport() {
+	const mallory = (profileImage) => ({ userName: 'mallory', fullName: 'Mallory Mallet', profileImage });
+	const alice = { userName: 'alice', fullName: 'Alice Archer', profileImage: `https://${UNTRUSTED_AVATAR_HOST}/profile_images/1/alice.jpg` };
+	const bob = { userName: 'bob', fullName: 'Bob Baker' };
+	const post = (position, id, fullText, tweetBy, more = {}) => ({ id, position, fullText, tweetBy, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en', ...more });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [
+			post(0, UNTRUSTED_IDS.phish, 'Its address points at a page that is not X.', mallory('https://evil.example/pixel.png'), { url: 'https://evil.example/phish' }),
+			post(1, UNTRUSTED_IDS.lookalike, 'Its address only starts like X.', mallory('https://nottwimg.com/a.png'), { url: `https://x.com.evil.example/mallory/status/${UNTRUSTED_IDS.lookalike}` }),
+			post(2, UNTRUSTED_IDS.noId, 'Plain http, and an id that is not a number.', mallory('javascript:alert(1)'), { url: 'http://x.com/mallory/status/1' }),
+			post(3, UNTRUSTED_IDS.good, 'An ordinary post.', alice, { url: UNTRUSTED_URLS[UNTRUSTED_IDS.good] }),
+			post(4, UNTRUSTED_IDS.mobile, 'An ordinary post from the mobile site.', alice, { url: UNTRUSTED_URLS[UNTRUSTED_IDS.mobile] }),
+			post(5, UNTRUSTED_IDS.entities, UNTRUSTED_TEXT, bob, {
+				url: UNTRUSTED_URLS[UNTRUSTED_IDS.entities],
+				lang: 'qme',
+				quoted: post(0, '1790000000000000199', 'Tea &amp; cake &lt;i&gt;', { userName: 'quoted', fullName: 'Quoted Person' }),
+			}),
+			post(6, UNTRUSTED_IDS.link, 'Read https://example.com/?a=1&amp;b=2 here', bob, { url: UNTRUSTED_URLS[UNTRUSTED_IDS.link], lang: 'und' }),
+			post(7, UNTRUSTED_IDS.double, 'Double &amp;lt;b&amp;gt; stays text', bob, { url: UNTRUSTED_URLS[UNTRUSTED_IDS.double] }),
+		],
+	};
+}
+
 export function writeFiles(dir) {
 	const write = (name, content) => {
 		const path = join(dir, name);
@@ -241,6 +296,7 @@ export function writeFiles(dir) {
 		exact: write('exact.json', exactExport()),
 		scale: write('scale.json', SCALE),
 		pathological: write('pathological.json', pathologicalExport()),
+		untrusted: write('untrusted.json', untrustedExport()),
 		partial: write('partial.json', partial),
 		newer: write('newer.json', { ...makeExport({ count: 30, seed: 4 }), schemaVersion: 2 }),
 		invalidJson: write('broken.json', '{"bookmarks": [ {"id": "1", '),

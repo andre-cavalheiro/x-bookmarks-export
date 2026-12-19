@@ -10,7 +10,10 @@ const SCALE_LINE = `${number(SCALE_COUNT)} of ${number(SCALE_COUNT)} bookmarks`;
 const FILTER_GUARD_MS = 500; // a filter change, from the event to the frame painted
 const DEBOUNCE_MS = 150; // SEARCH_DELAY_MS in app.js
 const GROUP_GUARD_MS = 1500; // Collapse all and Expand all over thousands of groups
-const FREEZE_MS = 500; // the longest gap between two frames while the page works
+// The longest gap between two frames while the page works. The tightest use is "Collapse all" over thousands of author groups:
+// its gap was measured at 217 to 334 ms, so 500 ms leaves a margin of about 1.9x. If that check ever flakes, the fix is to draw
+// the group headers in batches (as the rows are), not to raise this guard.
+const FREEZE_MS = 500;
 const LONG_TASK_MS = 300; // the longest single task while scrolling in batches
 const ROW_GUARD_MS = 300; // one row made from the slowest text
 
@@ -78,7 +81,7 @@ export function scaleChecks(check) {
 		note(`${number(groups.length)} author groups; choosing the grouping ${ms(grouped.frame)} (longest gap between frames ${ms(grouped.gap)}); Collapse all ${ms(collapsed.frame)} (gap ${ms(collapsed.gap)}, ${number(headers)} headers drawn); Expand all ${ms(expanded.frame)} (gap ${ms(expanded.gap)})`);
 		for (const [what, took] of [['choosing the grouping', grouped], ['Collapse all', collapsed], ['Expand all', expanded]]) {
 			assert(took.frame < GROUP_GUARD_MS, `${what} took ${Math.round(took.frame)} ms from the click to the next painted frame, over ${GROUP_GUARD_MS} ms`);
-			assert(took.gap < FREEZE_MS, `${what} left the page with no frame for ${Math.round(took.gap)} ms`);
+			assert(took.gap < FREEZE_MS, `${what} left the page with no frame for ${Math.round(took.gap)} ms`); // Collapse all: 217 to 334 ms measured, guard 500 ms (see FREEZE_MS)
 		}
 		assert(headers === groups.length, `Collapse all drew ${headers} headers of ${groups.length}`);
 		assert((await rowCount(page)) === BATCH, `${await rowCount(page)} rows after Expand all, expected ${BATCH}`);

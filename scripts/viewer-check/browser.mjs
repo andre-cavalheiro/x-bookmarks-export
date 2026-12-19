@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const { chromium } = createRequire(import.meta.url)('playwright'); // pre-installed on the machine, not a dependency of this project
+export const { chromium } = createRequire(import.meta.url)('playwright'); // not a dependency of this project: install it where Node can find it (see the README's maintainer note)
 
 export const VIEWER_DIR = fileURLToPath(new URL('../../viewer/', import.meta.url));
 export const OWN_FILES = ['index.html', 'styles.css', 'logic.js', 'store.js', 'example-data.js', 'app.js'];

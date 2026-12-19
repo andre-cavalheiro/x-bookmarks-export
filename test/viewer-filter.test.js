@@ -102,6 +102,19 @@ test('search also looks in the quoted post, the author name, the handle, hashtag
 	assert.deepEqual(matching(items, { search: 'blog.example.com' }), ['4']);
 });
 
+test('searching "@handle" finds the posts by that author and the posts that mention them', () => {
+	const items = itemsOf([
+		post('1', { fullText: 'by alice', tweetBy: { userName: 'Alice', fullName: 'Alice Archer' } }),
+		post('2', { fullText: 'thanks @alice for this', tweetBy: { userName: 'bob', fullName: 'Bob' } }),
+		post('3', { fullText: 'alice is mentioned without an at sign', tweetBy: { userName: 'bob', fullName: 'Bob' } }),
+		post('4', { fullText: 'by alicia', tweetBy: { userName: 'alicia', fullName: 'Alicia' } }),
+	]);
+	assert.deepEqual(matching(items, { search: '@alice' }), ['1', '2']); // by alice, and mentioning @alice; not "@alicia", not bare "alice"
+	assert.deepEqual(matching(items, { search: '@ALICE' }), ['1', '2']);
+	assert.deepEqual(matching(items, { search: '@bob' }), ['2', '3']);
+	assert.deepEqual(matching(items, { search: 'alice' }), ['1', '2', '3']);
+});
+
 test('search treats regex characters literally', () => {
 	const items = itemsOf([
 		post(1, { fullText: 'I love c++ templates' }),
@@ -250,6 +263,23 @@ test('a bound that is not a real YYYY-MM-DD date is ignored', () => {
 	// A bad bound does not disturb a good one on the other side.
 	assert.deepEqual(matching(dated(), { from: 'garbage', to: '2024-03-01' }), ['before', 'first']);
 	assert.deepEqual(matching(dated(), { from: '2024-03-31', to: '2024-02-30' }), ['last', 'after']);
+});
+
+test('dayStart is the one check of a day: a real YYYY-MM-DD date gives its UTC start, anything else gives null', () => {
+	assert.equal(logic.dayStart('2024-03-01'), Date.UTC(2024, 2, 1));
+	assert.equal(logic.dayStart('2024-02-29'), Date.UTC(2024, 1, 29));
+	assert.equal(logic.dayStart('0001-01-01'), Date.parse('0001-01-01T00:00:00.000Z'));
+	for (const bad of ['2024-02-30', '2023-02-29', '2024-04-31', '2024-13-01', '2024-00-10', '2024-01-00', '2024-3-1', '', 'garbage', ' 2024-03-01', '2024-03-01 ', '2024-03-01T00:00:00Z', 20240301, null, undefined, true, {}, []]) {
+		assert.equal(logic.dayStart(bad), null, JSON.stringify(bad));
+	}
+});
+
+test('a day that dayStart rejects does not filter, whichever side it is on', () => {
+	const items = dated();
+	const everything = ids(items);
+	assert.equal(logic.dayStart('2024-02-30'), null);
+	assert.deepEqual(matching(items, { from: '2024-02-30' }), everything);
+	assert.deepEqual(matching(items, { to: '2024-02-30' }), everything);
 });
 
 test('leap days are real dates', () => {

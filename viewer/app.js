@@ -1,7 +1,9 @@
 // The viewer's DOM layer: loading a file, the header, the filter panel and the bookmark list. All the data work is
 // done by BookmarkLogic (logic.js); this file only turns its results into elements. Nothing from a file or from the
 // example data is ever put on the page as markup: text goes in with textContent or text nodes (search matches are
-// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found.
+// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text and
+// the "Open on X" address from BookmarkLogic.openOnXUrl, which only ever points at x.com or twitter.com. The only network
+// the page causes is picture loads, and only from the hosts BookmarkLogic.avatarUrl allows.
 (function () {
 	'use strict';
 
@@ -89,14 +91,6 @@
 	const plural = (count, one, many) => `${NUMBER.format(count)} ${count === 1 ? one : many}`;
 	const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 	const asString = (value) => (typeof value === 'string' ? value : '');
-
-	// The value itself when it is exactly one https:// link as linkify sees it, else null. Every href and image src on
-	// the page goes through linkify this way.
-	function httpsUrl(value) {
-		if (typeof value !== 'string') return null;
-		const segments = L.linkify(value);
-		return segments.length === 1 && segments[0].type === 'link' && segments[0].value === value ? value : null;
-	}
 
 	// "1.2k", "3.4M": one decimal below 100 of a unit, none above.
 	function compactNumber(value) {
@@ -508,7 +502,7 @@
 		row.dataset.id = String(item.id);
 		if (x.kinds.includes('repost')) row.append(el('p', 'repost-label', 'Reposted'));
 		row.append(renderByline(item), renderText(x.text, 'post-body'));
-		if (isObject(x.post.quoted)) row.append(renderQuoted(x.post.quoted));
+		if (isObject(x.post.quoted)) row.append(renderQuoted(x.post.quoted, x.quotedText));
 		const badges = renderBadges(item);
 		if (badges.childElementCount > 0) row.append(badges);
 		const counts = renderCounts(x.post);
@@ -533,7 +527,7 @@
 		}
 		byline.append(who);
 
-		const url = httpsUrl(x.post.url) ?? httpsUrl(item.url);
+		const url = L.openOnXUrl([x.post.url, item.url], x.post.id); // an address from the file only if it is on x.com or twitter.com
 		if (url !== null) {
 			const open = el('a', 'open-link', 'Open on X');
 			open.href = url;
@@ -551,7 +545,7 @@
 		const avatar = el('span', 'avatar', initials(name, handle));
 		avatar.setAttribute('aria-hidden', 'true');
 		avatar.style.setProperty('--avatar-hue', String(hueOf(handle)));
-		const src = httpsUrl(imageUrl);
+		const src = L.avatarUrl(imageUrl); // null unless the picture is on twimg.com: any other address is never requested
 		if (src !== null && !state.images.disabled) {
 			const image = document.createElement('img');
 			image.alt = '';
@@ -689,8 +683,9 @@
 		if (paragraph !== null && event.target.matches(':focus-visible')) setTextOpen(paragraph.nextElementSibling, true);
 	}
 
-	// The quoted post, one level deep: its author and text. A quote inside it is not expanded.
-	function renderQuoted(quoted) {
+	// The quoted post, one level deep: its author and its text (`text` is the decoded text from BookmarkLogic, as for the post
+	// itself). A quote inside it is not expanded.
+	function renderQuoted(quoted, text) {
 		const box = el('div', 'quoted');
 		const tweetBy = isObject(quoted.tweetBy) ? quoted.tweetBy : {};
 		const userName = asString(tweetBy.userName);
@@ -699,7 +694,7 @@
 		if (name !== '') by.append(el('span', 'author-name', name));
 		if (userName !== '') by.append(el('span', 'handle', `@${userName}`));
 		if (by.childElementCount === 0) by.append(el('span', 'author-name', 'Quoted post'));
-		box.append(by, renderText(asString(quoted.fullText), 'quoted-body'));
+		box.append(by, renderText(text, 'quoted-body'));
 		return box;
 	}
 
@@ -766,14 +761,14 @@
 	const LIST_FILTERS = { author: 'authors', kind: 'kinds', media: 'media', language: 'languages' }; // input name -> filters key
 	const labelOf = (table, value) => table.find(([key]) => key === value)?.[1] ?? value;
 	const collapseSpaces = (value) => value.trim().replace(/\s+/g, ' ');
-	const validDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) && L.formatUtcDate(value) !== '' ? value : null);
 
 	// The day a date field holds, or null when it holds none. The field lets a fifth digit be typed into the year; the filter
 	// only reads four, so such a year is brought back to 9999, in the field too: it never shows a value the filter ignores.
+	// Whether a value is a real day is BookmarkLogic.dayStart's call, the same one the filter makes.
 	function dayOf(input) {
 		const clamped = input.value.replace(/^\d{5,}(?=-)/, '9999');
 		if (clamped !== input.value) input.value = clamped;
-		return validDay(input.value);
+		return L.dayStart(input.value) === null ? null : input.value;
 	}
 	const folderLabel = (id) => (id === 'none' ? 'No folder' : (state.folderNames.get(id) ?? id));
 	const authorLabel = (handle) => state.authorNames.get(handle) || `@${handle}`;
