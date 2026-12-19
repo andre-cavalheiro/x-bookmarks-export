@@ -114,10 +114,11 @@ test('author: A to Z by normalized name (accents and case ignored), then handle;
 		post('d', by('bob', 'Bob')),
 		post('m2', by('', '')),
 		post('c2', by('aa_alice', 'ALICE')), // same name and handle as 'c': input order decides
-		post('m3', by('ws', '   ')), // a name of only spaces is no name
+		post('m3', by('ws', '   ')), // a name of only spaces is no name, so the handle "ws" is the name (between "emile zola" and "zed")
+		post('m4', by('', '   ')), // blank name and no handle: nothing to sort by
 	]);
-	assert.deepEqual(sorted(items, 'author'), ['c', 'c2', 'b', 'd', 'a', 'e', 'm1', 'm2', 'm3']);
-	assert.deepEqual(sorted(items, 'author', true), ['e', 'a', 'd', 'b', 'c', 'c2', 'm1', 'm2', 'm3']);
+	assert.deepEqual(sorted(items, 'author'), ['c', 'c2', 'b', 'd', 'a', 'm3', 'e', 'm1', 'm2', 'm4']);
+	assert.deepEqual(sorted(items, 'author', true), ['e', 'm3', 'a', 'd', 'b', 'c', 'c2', 'm1', 'm2', 'm4']);
 });
 
 test('author: a bookmark with a handle but no full name sorts by the handle', () => {
@@ -300,6 +301,30 @@ test('author: by handle (any case), labelled "Name (@handle)" with the handle as
 	]);
 });
 
+test('author: the label is just "@handle" when the name is the handle (case and accents ignored), otherwise "Name (@handle)"', () => {
+	const items = itemsOf([
+		post('1', by('Zed', 'Zed')), // the same
+		post('2', by('Amy', 'AMY')), // differs by case only
+		post('3', by('emile', 'Émile')), // differs by accents only
+		post('4', by('bob', 'Bob Builder')), // really a different name
+		post('5', by('Cy', '  Cy  ')), // padded
+		post('6', by('dee')), // no full name
+		post('7', by('Eve', '   ')), // blank full name
+		post('8', by('Fay_', 'Fay')), // close, but not the same
+	]);
+	const labels = Object.fromEntries(logic.groupItems(items, 'author', []).map((group) => [group.key, group.label]));
+	assert.deepEqual(labels, {
+		zed: '@Zed',
+		amy: '@Amy',
+		emile: '@emile',
+		bob: 'Bob Builder (@bob)',
+		cy: '@Cy',
+		dee: '@dee',
+		eve: '@Eve',
+		fay_: 'Fay (@Fay_)',
+	});
+});
+
 // ---- groupItems: month -------------------------------------------------------------------------------------------------------
 
 test('month: newest first whatever the sizes, labelled like "March 2024" in UTC; undated posts go last as "Unknown"', () => {
@@ -354,6 +379,15 @@ test('language: labelled with the English language name, biggest first then name
 	]);
 });
 
+test('language: "und" (undetermined) is labelled "Undetermined" and ordered by that name', () => {
+	const items = itemsOf([post('1', { lang: 'en' }), post('2', { lang: 'und' }), post('3', { lang: 'und' }), post('4', { lang: 'ar' })]);
+	assert.deepEqual(summary(logic.groupItems(items, 'language', [])), [
+		{ key: 'und', label: 'Undetermined', ids: ['2', '3'] },
+		{ key: 'ar', label: 'Arabic', ids: ['4'] },
+		{ key: 'en', label: 'English', ids: ['1'] },
+	]);
+});
+
 // ---- groupItems: domain ------------------------------------------------------------------------------------------------------
 
 test('domain: by the first link outside x.com and twitter.com; "No link" goes last even when biggest; size then name otherwise', () => {
@@ -385,7 +419,7 @@ test('an almost empty bookmark lands in the right "missing" group for every key 
 	assert.deepEqual(summary(logic.groupItems(items, 'language', FOLDERS)), [{ key: '', label: 'Unknown', ids: ['bare', 'anon'] }]);
 	assert.deepEqual(summary(logic.groupItems(items, 'domain', FOLDERS)), [{ key: '', label: 'No link', ids: ['bare', 'anon'] }]);
 	assert.deepEqual(summary(logic.groupItems(items, 'author', FOLDERS)), [
-		{ key: 'bare', label: 'bare (@bare)', ids: ['bare'] },
+		{ key: 'bare', label: '@bare', ids: ['bare'] }, // its name is its handle
 		{ key: '', label: 'Unknown', ids: ['anon'] },
 	]);
 });

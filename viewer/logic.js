@@ -14,13 +14,16 @@
 	const NOT_AN_EXPORT =
 		"This doesn't look like an export from x-bookmarks-export. Choose the bookmarks.json file the tool created.";
 
-	// Lowercase, strip accents, collapse whitespace, trim. Only the Latin combining accents (U+0300 to U+036F) are
-	// stripped, so marks that change meaning in other scripts (for example Japanese voicing marks) are kept.
+	const isCombiningMark = (unit) => unit >= 0x300 && unit <= 0x36f; // a UTF-16 code unit in U+0300 to U+036F
+
+	// Lowercase and strip accents. Only the Latin combining accents (U+0300 to U+036F) are stripped, so marks that
+	// change meaning in other scripts (for example Japanese voicing marks) are kept. normalize and highlightRanges
+	// both fold text this way, so what a search finds is what gets highlighted.
+	const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+	// fold, then collapse whitespace and trim.
 	api.normalize = function normalize(text) {
-		return (typeof text === 'string' ? text : '')
-			.toLowerCase()
-			.normalize('NFD')
-			.replace(/[\u0300-\u036f]/g, '')
+		return fold(typeof text === 'string' ? text : '')
 			.replace(/\s+/g, ' ')
 			.trim();
 	};
@@ -87,7 +90,7 @@
 
 		const text = asString(post.fullText);
 		const handle = asString(author.userName).toLowerCase();
-		const authorName = asString(author.fullName) || asString(author.userName);
+		const authorName = asString(author.fullName).trim() || asString(author.userName); // a blank name is no name
 		const ts = toTimestamp(post.createdAt);
 
 		return {
@@ -366,7 +369,10 @@
 	let languageNames; // made on first use; Intl.DisplayNames may be missing in an odd environment
 
 	// The English name of a language code ("English" for 'en'); the code itself when Intl does not know or accept it.
-	function languageLabel(code) {
+	// 'und' (undetermined) is named here because Intl calls it "root". Anything but a string gives ''.
+	api.languageLabel = function languageLabel(code) {
+		if (typeof code !== 'string') return '';
+		if (code.toLowerCase() === 'und') return 'Undetermined';
 		try {
 			if (languageNames === undefined) languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 			const name = languageNames.of(code);
@@ -374,7 +380,7 @@
 		} catch {
 			return code;
 		}
-	}
+	};
 
 	// Folder id (as a string) to folder name, for folders that have both. Folders without an id or a usable name are skipped.
 	function folderNames(folders) {
@@ -435,19 +441,133 @@
 					(item) => (item.x.handle === '' ? [] : [item.x.handle]),
 					(handle, item) => {
 						const userName = asString(item.x.post.tweetBy?.userName); // the handle as the author writes it
-						return api.normalize(item.x.authorName) === '' ? `@${userName}` : `${item.x.authorName} (@${userName})`;
+						// A name that is only the handle written another way adds nothing, so it is not repeated.
+						return api.normalize(item.x.authorName) === api.normalize(userName) ? `@${userName}` : `${item.x.authorName} (@${userName})`;
 					},
 					{ key: '', label: 'Unknown' },
 				);
 			case 'month':
 				return buildGroups(list, (item) => (item.x.month === null ? [] : [item.x.month]), monthLabel, { key: '', label: 'Unknown' }, true);
 			case 'language':
-				return buildGroups(list, (item) => (item.x.lang === null ? [] : [item.x.lang]), languageLabel, { key: '', label: 'Unknown' });
+				return buildGroups(list, (item) => (item.x.lang === null ? [] : [item.x.lang]), (code) => api.languageLabel(code), { key: '', label: 'Unknown' });
 			case 'domain':
 				return buildGroups(list, (item) => (item.x.domain === null ? [] : [item.x.domain]), (domain) => domain, { key: '', label: 'No link' });
 			default:
 				return list.length === 0 ? [] : [{ key: '', label: 'All bookmarks', items: [...list] }];
 		}
+	};
+
+	// ---- text helpers --------------------------------------------------------------------------------------------------
+
+	const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+	// A date as "5 Mar 2024" in UTC (so it reads the same wherever the machine is). Takes epoch milliseconds, a date
+	// string or a Date; anything missing or unreadable gives ''.
+	api.formatUtcDate = function formatUtcDate(value) {
+		const readable = typeof value === 'number' || typeof value === 'string' || Object.prototype.toString.call(value) === '[object Date]';
+		const date = readable ? new Date(value) : null;
+		if (date === null || Number.isNaN(date.getTime())) return '';
+		return `${date.getUTCDate()} ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+	};
+
+	const TRAILING_PUNCTUATION = '.,;:!?)]}';
+	const WORD_CHARACTER = /^[\p{L}\p{N}\p{M}_]$/u; // a link cannot start straight after one of these ("nothttps://x.com")
+
+	// True when `value` parses as an https URL.
+	function isHttpsUrl(value) {
+		try {
+			return new URL(value).protocol === 'https:';
+		} catch {
+			return false;
+		}
+	}
+
+	// Cuts text into plain and link segments: [{ type: 'text'|'link', value }]. Joining the values gives the text back
+	// exactly, and plain text between links is always one segment. Only addresses starting "https://" (any case) are
+	// links; whatever else is in the text ("http://", "javascript:", "data:", markup) stays plain text. The address
+	// stops at whitespace, "<", ">", quotes or a backtick, so a link can never carry markup, and trailing
+	// punctuation (including ")") is left outside. A link starts at the beginning of the text or after a character
+	// that is not a letter (with its accents), digit or underscore.
+	api.linkify = function linkify(text) {
+		if (typeof text !== 'string') return [];
+		const segments = [];
+		const scheme = /https:\/\//gi;
+		const addressEnd = /[\s<>"'`\p{Cc}]/gu; // whitespace, markup and quote characters, and control characters end an address
+		let plainFrom = 0; // where the plain text not yet in `segments` begins
+		let from = 0; // where to look for the next "https://"
+		let runEnd = -1; // the end of the address that the last "https://" found would run to; shared by those inside it
+		for (;;) {
+			scheme.lastIndex = from;
+			const found = scheme.exec(text);
+			if (found === null) break;
+			const start = found.index;
+			from = start + 1;
+
+			const before = start === 0 ? '' : [...text.slice(Math.max(0, start - 2), start)].pop(); // the whole character
+			if (before !== '' && WORD_CHARACTER.test(before)) continue;
+
+			if (start >= runEnd) {
+				addressEnd.lastIndex = start;
+				const stop = addressEnd.exec(text);
+				runEnd = stop === null ? text.length : stop.index;
+			}
+			let end = runEnd;
+			while (end > start && TRAILING_PUNCTUATION.includes(text[end - 1])) end -= 1;
+			if (!isHttpsUrl(text.slice(start, end))) continue;
+
+			if (plainFrom < start) segments.push({ type: 'text', value: text.slice(plainFrom, start) });
+			segments.push({ type: 'link', value: text.slice(start, end) });
+			plainFrom = end;
+			from = end;
+		}
+		if (plainFrom < text.length) segments.push({ type: 'text', value: text.slice(plainFrom) });
+		return segments;
+	};
+
+	// Where words occur in a text, as [{ start, end }] (UTF-16 indices into the original text, like String#slice),
+	// sorted, and merged where they overlap or touch. `words` are already normalized (see searchWords). Matching
+	// ignores case and accents by folding the text exactly as normalize does; the folded text is searched and each
+	// match is mapped back to the original. A range never cuts a character from its combining accents or an emoji in
+	// half. No words, no match or a text that is not a string gives [].
+	api.highlightRanges = function highlightRanges(text, words) {
+		if (typeof text !== 'string') return [];
+		const wanted = asArray(words).filter((word) => typeof word === 'string' && word !== '');
+		if (wanted.length === 0) return [];
+
+		// Fold one character (code point) at a time, remembering where in the original each folded unit came from. The
+		// text is lowercased in one go, as normalize does, because a capital sigma at the end of a word becomes "ς" and
+		// not "σ"; each character then takes the stretch of that result it lowercases to.
+		const lowered = text.toLowerCase();
+		let folded = '';
+		const origin = []; // origin[k]: index in `text` of the character that folded unit k came from
+		for (let i = 0, lowerAt = 0; i < text.length; ) {
+			const character = String.fromCodePoint(text.codePointAt(i));
+			const lowerLength = character.toLowerCase().length;
+			const piece = fold(lowered.slice(lowerAt, lowerAt + lowerLength));
+			for (let k = 0; k < piece.length; k += 1) origin.push(i);
+			folded += piece;
+			i += character.length;
+			lowerAt += lowerLength;
+		}
+
+		const ranges = [];
+		for (const word of new Set(wanted)) {
+			for (let at = folded.indexOf(word); at !== -1; at = folded.indexOf(word, at + 1)) {
+				const last = origin[at + word.length - 1];
+				let end = last + (text.codePointAt(last) > 0xffff ? 2 : 1);
+				while (end < text.length && isCombiningMark(text.charCodeAt(end))) end += 1; // keep the accents with their letter
+				ranges.push({ start: origin[at], end });
+			}
+		}
+
+		ranges.sort((a, b) => a.start - b.start || a.end - b.end);
+		const merged = [];
+		for (const range of ranges) {
+			const previous = merged[merged.length - 1];
+			if (previous !== undefined && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+			else merged.push({ start: range.start, end: range.end });
+		}
+		return merged;
 	};
 
 	globalThis.BookmarkLogic = api;

@@ -1,0 +1,492 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadLogic } from '../test-helpers/load-logic.js';
+
+const logic = loadLogic();
+
+// ---- helpers -----------------------------------------------------------------------------------------------------
+
+const text = (value) => ({ type: 'text', value });
+const link = (value) => ({ type: 'link', value });
+const joined = (segments) => segments.map((segment) => segment.value).join('');
+const links = (input) => logic.linkify(input).filter((segment) => segment.type === 'link').map((segment) => segment.value);
+const marked = (input, words) => logic.highlightRanges(input, words).map((range) => input.slice(range.start, range.end));
+
+// A small deterministic random generator, so a failing fuzz case is the same on every run.
+function seeded(seed) {
+	let state = seed >>> 0;
+	return () => {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return state / 4294967296;
+	};
+}
+
+// ---- formatUtcDate -----------------------------------------------------------------------------------------------
+
+test('formatUtcDate writes the day without a leading zero, a short English month and the year', () => {
+	assert.equal(logic.formatUtcDate(Date.UTC(2024, 2, 5)), '5 Mar 2024');
+	assert.equal(logic.formatUtcDate('2023-12-25T08:00:00.000Z'), '25 Dec 2023');
+	assert.equal(logic.formatUtcDate(Date.UTC(1999, 0, 1)), '1 Jan 1999');
+});
+
+test('formatUtcDate names all twelve months', () => {
+	const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+	names.forEach((name, month) => assert.equal(logic.formatUtcDate(Date.UTC(2022, month, 15)), `15 ${name} 2022`));
+});
+
+test('formatUtcDate accepts a number, an ISO string or a Date, and they agree', () => {
+	const ms = Date.UTC(2024, 2, 5, 12, 30);
+	assert.equal(logic.formatUtcDate(ms), '5 Mar 2024');
+	assert.equal(logic.formatUtcDate(new Date(ms).toISOString()), '5 Mar 2024');
+	assert.equal(logic.formatUtcDate(new Date(ms)), '5 Mar 2024');
+});
+
+test('formatUtcDate uses the UTC calendar day, wherever the machine is', () => {
+	const before = process.env.TZ;
+	try {
+		for (const zone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'UTC']) {
+			process.env.TZ = zone; // Node re-reads the time zone when this changes
+			// Just before and just after UTC midnight: the local day differs from the UTC day in the first two zones.
+			assert.equal(logic.formatUtcDate('2024-03-05T23:59:59.999Z'), '5 Mar 2024', zone);
+			assert.equal(logic.formatUtcDate('2024-03-06T00:00:00.000Z'), '6 Mar 2024', zone);
+			assert.equal(logic.formatUtcDate('2024-03-31T23:30:00-05:00'), '1 Apr 2024', zone); // 04:30 UTC the next day
+			assert.equal(logic.formatUtcDate(new Date(Date.UTC(2023, 11, 31, 23, 59))), '31 Dec 2023', zone);
+		}
+	} finally {
+		if (before === undefined) delete process.env.TZ;
+		else process.env.TZ = before;
+	}
+});
+
+test('formatUtcDate gives an empty string for null, undefined, blank, unparseable and out-of-range values', () => {
+	const invalid = [null, undefined, '', '   ', 'garbage', 'not a date', NaN, Infinity, -Infinity, 1e20, new Date('garbage'), {}, [], true, false];
+	for (const value of invalid) assert.equal(logic.formatUtcDate(value), '', String(value));
+});
+
+// ---- linkify -----------------------------------------------------------------------------------------------------
+
+test('linkify: text that is not a string gives no segments, and so does empty text', () => {
+	for (const value of [undefined, null, 5, {}, [], ['https://a.com'], true]) assert.deepEqual(logic.linkify(value), []);
+	assert.deepEqual(logic.linkify(''), []);
+});
+
+test('linkify: plain text is one text segment', () => {
+	assert.deepEqual(logic.linkify('just some words, nothing more.'), [text('just some words, nothing more.')]);
+	assert.deepEqual(logic.linkify('  spaced \n out  '), [text('  spaced \n out  ')]);
+});
+
+test('linkify: an https address becomes a link, with the text before and after it', () => {
+	assert.deepEqual(logic.linkify('https://a.com'), [link('https://a.com')]);
+	assert.deepEqual(logic.linkify('read https://a.com/path?q=1&r=2#frag now'), [text('read '), link('https://a.com/path?q=1&r=2#frag'), text(' now')]);
+	assert.deepEqual(logic.linkify('a https://a.com b https://b.org c'), [text('a '), link('https://a.com'), text(' b '), link('https://b.org'), text(' c')]);
+	assert.deepEqual(logic.linkify('https://a.com https://b.org'), [link('https://a.com'), text(' '), link('https://b.org')]);
+});
+
+test('linkify: a link ends at whitespace of any kind, including line breaks and non-breaking spaces', () => {
+	for (const space of [' ', '\t', '\n', '\r\n', '\u00a0', '\u2028', '\u3000', '\ufeff']) {
+		assert.deepEqual(logic.linkify(`https://a.com/x${space}y`), [link('https://a.com/x'), text(`${space}y`)], JSON.stringify(space));
+	}
+});
+
+test('linkify: the scheme is matched in any case and the link keeps the exact text', () => {
+	assert.deepEqual(logic.linkify('HTTPS://A.COM/Path'), [link('HTTPS://A.COM/Path')]);
+	assert.deepEqual(logic.linkify('go Https://a.com/x'), [text('go '), link('Https://a.com/x')]);
+	assert.deepEqual(logic.linkify('hTtPs://a.com'), [link('hTtPs://a.com')]);
+});
+
+test('linkify: every other kind of address stays plain text', () => {
+	const notLinks = [
+		'http://a.com',
+		'HTTP://A.COM',
+		'javascript:alert(1)',
+		'JaVaScRiPt:alert(1)',
+		'  javascript:alert(document.cookie)  ',
+		'data:text/html,x',
+		'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+		'vbscript:msgbox(1)',
+		'ftp://a.com/file',
+		'file:///etc/passwd',
+		'//a.com/x',
+		'www.a.com',
+		'a.com/path',
+		'https:/a.com',
+		'https:a.com',
+		'https//a.com',
+		'https:\\\\a.com',
+		'mailto:someone@a.com',
+		'see http://a.com and javascript:void(0) and data:x,y',
+	];
+	for (const input of notLinks) assert.deepEqual(logic.linkify(input), [text(input)], input);
+});
+
+test('linkify: markup is shown as text, never as a link', () => {
+	const markup = [
+		'<script>x</script>',
+		'<script>alert(1)</script>',
+		'<img src=x onerror=alert(1)>',
+		'<img src=x onerror="alert(1)">',
+		'<a href="javascript:alert(1)">click</a>',
+		'<a href=javascript:alert(1)>click</a>',
+		'<a href="data:text/html,<script>alert(1)</script>">x</a>',
+		'<iframe src="javascript:alert(1)"></iframe>',
+		'<svg onload=alert(1)>',
+		'"><img src=x onerror=alert(1)>',
+	];
+	for (const input of markup) assert.deepEqual(logic.linkify(input), [text(input)], input);
+});
+
+test('linkify: a quote, angle bracket or backtick ends the address, so an attribute cannot be smuggled into a link', () => {
+	assert.deepEqual(logic.linkify('https://a.com/"onmouseover="x'), [link('https://a.com/'), text('"onmouseover="x')]);
+	assert.deepEqual(logic.linkify("https://a.com/'onclick='x"), [link('https://a.com/'), text("'onclick='x")]);
+	assert.deepEqual(logic.linkify('https://a.com/`x`'), [link('https://a.com/'), text('`x`')]);
+	assert.deepEqual(logic.linkify('https://a.com/x<script>'), [link('https://a.com/x'), text('<script>')]);
+	assert.deepEqual(logic.linkify('https://a.com/x>y'), [link('https://a.com/x'), text('>y')]);
+	assert.deepEqual(logic.linkify('<a href="https://a.com/x">y</a>'), [text('<a href="'), link('https://a.com/x'), text('">y</a>')]);
+	assert.deepEqual(logic.linkify('<img src="https://a.com/x.png" onerror="alert(1)">'), [
+		text('<img src="'),
+		link('https://a.com/x.png'),
+		text('" onerror="alert(1)">'),
+	]);
+	assert.deepEqual(logic.linkify('https://a.com/x"><img src=x onerror=alert(1)>'), [link('https://a.com/x'), text('"><img src=x onerror=alert(1)>')]);
+});
+
+test('linkify: a control character ends the address too', () => {
+	assert.deepEqual(logic.linkify('https://a.com/x\u0000y'), [link('https://a.com/x'), text('\u0000y')]);
+	assert.deepEqual(logic.linkify('https://a.com/x\u0007y'), [link('https://a.com/x'), text('\u0007y')]);
+	assert.deepEqual(logic.linkify('https://a.com/x\u0085y'), [link('https://a.com/x'), text('\u0085y')]);
+});
+
+test('linkify: trailing punctuation stays outside the link', () => {
+	assert.deepEqual(logic.linkify('see https://a.com/x.'), [text('see '), link('https://a.com/x'), text('.')]);
+	for (const mark of ['.', ',', ';', ':', '!', '?', ')', ']', '}']) {
+		assert.deepEqual(logic.linkify(`https://a.com/x${mark}`), [link('https://a.com/x'), text(mark)], mark);
+		assert.deepEqual(logic.linkify(`go https://a.com/x${mark} ok`), [text('go '), link('https://a.com/x'), text(`${mark} ok`)], mark);
+	}
+	// Several marks in a row are all left out, whatever their order.
+	assert.deepEqual(logic.linkify('https://a.com/x.),;'), [link('https://a.com/x'), text('.),;')]);
+	assert.deepEqual(logic.linkify('(see https://a.com/x)!?'), [text('(see '), link('https://a.com/x'), text(')!?')]);
+	assert.deepEqual(logic.linkify('[https://a.com/x]}'), [text('['), link('https://a.com/x'), text(']}')]);
+	// Marks inside the address belong to it.
+	assert.deepEqual(logic.linkify('https://a.com/a.b,c;d:e!f?g=1)h'), [link('https://a.com/a.b,c;d:e!f?g=1)h')]);
+	assert.deepEqual(logic.linkify('https://a.com/x?'), [link('https://a.com/x'), text('?')]);
+	// The slash of "https://" is never trimmed, and an address cut down to nothing is no link.
+	assert.deepEqual(logic.linkify('https://a.com/'), [link('https://a.com/')]);
+	assert.deepEqual(logic.linkify('https://.'), [text('https://.')]);
+	assert.deepEqual(logic.linkify('https://)'), [text('https://)')]);
+});
+
+test('linkify: a closing parenthesis is always left outside the link, even one that belongs to the address', () => {
+	assert.deepEqual(logic.linkify('https://en.wikipedia.org/wiki/Foo_(bar)'), [link('https://en.wikipedia.org/wiki/Foo_(bar'), text(')')]);
+});
+
+test('linkify: a link starts at the beginning or after a character that is not a letter, digit or underscore', () => {
+	for (const before of ['a', 'Z', 't', '7', '_', 'é', 'ß', 'Я', '日', '𝒜', 'e\u0301']) {
+		const input = `${before}https://x.com`;
+		assert.deepEqual(logic.linkify(input), [text(input)], before);
+	}
+	assert.deepEqual(logic.linkify('nothttps://x.com'), [text('nothttps://x.com')]);
+	assert.deepEqual(logic.linkify('xhttps://a.com https://b.com'), [text('xhttps://a.com '), link('https://b.com')]);
+	for (const before of [' ', '(', '[', '{', '"', "'", '<', '>', ',', '.', ':', '/', '=', '-', '!', '@', '#', '\n', '🙂']) {
+		assert.deepEqual(logic.linkify(`${before}https://x.com`), [text(before), link('https://x.com')], JSON.stringify(before));
+	}
+	assert.deepEqual(logic.linkify('@https://x.com'), [text('@'), link('https://x.com')]);
+});
+
+test('linkify: an address that does not parse as an https URL stays text', () => {
+	for (const input of ['https://', 'https://[bad', 'https://a.com:99999', 'https://:80', 'https://exa mple', 'https:// a.com']) {
+		const result = logic.linkify(input);
+		assert.equal(joined(result), input);
+		for (const segment of result) {
+			if (segment.type === 'link') assert.equal(new URL(segment.value).protocol, 'https:', input);
+		}
+	}
+	assert.deepEqual(logic.linkify('https://'), [text('https://')]);
+	assert.deepEqual(logic.linkify('https://[bad'), [text('https://[bad')]);
+	assert.deepEqual(logic.linkify('https://a.com:99999'), [text('https://a.com:99999')]);
+	assert.deepEqual(logic.linkify('https://:80 ok'), [text('https://:80 ok')]);
+});
+
+test('linkify: a second address inside a failed one is still found when it follows a non-letter', () => {
+	assert.deepEqual(logic.linkify('https://[bad/https://b.com'), [text('https://[bad/'), link('https://b.com')]);
+});
+
+test('linkify: an address inside another one belongs to it', () => {
+	assert.deepEqual(logic.linkify('https://a.com/redirect?to=https://b.com/x'), [link('https://a.com/redirect?to=https://b.com/x')]);
+});
+
+test('linkify: adjacent plain text is one segment, and a link next to a link is still two', () => {
+	assert.deepEqual(logic.linkify('a<b>c "d" e'), [text('a<b>c "d" e')]);
+	assert.deepEqual(logic.linkify('https://a.com<https://b.com'), [link('https://a.com'), text('<'), link('https://b.com')]);
+});
+
+test('linkify: non-Latin text and emoji around a link are kept intact', () => {
+	assert.deepEqual(logic.linkify('日本語 https://例え.jp/パス 🙂'), [text('日本語 '), link('https://例え.jp/パス'), text(' 🙂')]);
+	assert.deepEqual(logic.linkify('🙂https://a.com🙂'), [text('🙂'), link('https://a.com🙂')]);
+});
+
+// The segments always cover the text exactly, every link is a plain https address, and no segment is empty or repeated.
+function assertWellFormed(input) {
+	const segments = logic.linkify(input);
+	assert.equal(joined(segments), input, `join: ${JSON.stringify(input)}`);
+	segments.forEach((segment, i) => {
+		assert.ok(segment.type === 'text' || segment.type === 'link', JSON.stringify(input));
+		assert.deepEqual(Object.keys(segment).sort(), ['type', 'value']);
+		assert.ok(segment.value.length > 0, `empty segment in ${JSON.stringify(input)}`);
+		if (i > 0) assert.ok(!(segment.type === 'text' && segments[i - 1].type === 'text'), `adjacent text in ${JSON.stringify(input)}`);
+		if (segment.type !== 'link') return;
+		const where = `${JSON.stringify(segment.value)} in ${JSON.stringify(input)}`;
+		assert.match(segment.value, /^https:\/\//i, where);
+		assert.doesNotMatch(segment.value, /[\s<>"'`\u0000-\u001f\u007f-\u009f]/, where);
+		assert.doesNotMatch(segment.value, /[.,;:!?)\]}]$/, where);
+		assert.equal(new URL(segment.value).protocol, 'https:', where);
+	});
+}
+
+const HOSTILE = [
+	'',
+	'plain text',
+	'<img src=x onerror=alert(1)>',
+	'<script>alert(1)</script>',
+	'javascript:alert(1)',
+	'data:text/html,<script>alert(1)</script>',
+	'https://a.com/"onmouseover="x',
+	'https://a.com/x<script>',
+	"https://a.com/x'><img src=x onerror=alert(1)>",
+	'https://a.com/x`',
+	'HTTPS://A.COM/X',
+	'nothttps://x.com',
+	'_https://x.com',
+	'(https://a.com/x).',
+	'https://a.com/x).,;:!?]}',
+	'https://',
+	'https://https://https://',
+	'https://a.com/https://b.com',
+	'http://a.com https://b.com ftp://c.com',
+	'🙂https://a.com🙂 https://b.com\u0000x',
+	'https://a.com\nhttps://b.com\r\nhttps://c.com',
+];
+
+test('linkify: the segments always join back to the input, for hostile and ordinary strings', () => {
+	for (const input of HOSTILE) assertWellFormed(input);
+});
+
+test('linkify: the same invariants hold for thousands of random strings built from awkward pieces', () => {
+	const pieces = [
+		'https://', 'HTTPS://', 'Https://', 'http://', 'javascript:', 'data:', '//', 'www.', 'a.com', 'b.org/x', '/', '?q=1', '#f', '"', "'", '`', '<', '>',
+		'<script>', '</script>', '<img src=x onerror=alert(1)>', ' ', '\n', '\t', '\u00a0', '\u0000', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}',
+		'é', '日', '😀', '𝒜', '_', '1', 'x', 'https', ':', '@', '%', '&', '=', '\u0301',
+	];
+	const random = seeded(12345);
+	for (let n = 0; n < 5000; n += 1) {
+		let input = '';
+		const count = 1 + Math.floor(random() * 14);
+		for (let i = 0; i < count; i += 1) input += pieces[Math.floor(random() * pieces.length)];
+		assertWellFormed(input);
+	}
+});
+
+test('linkify: a link is never made from a non-https scheme, however it is hidden', () => {
+	for (const input of HOSTILE) {
+		for (const value of links(input)) assert.ok(value.toLowerCase().startsWith('https://'), value);
+	}
+	assert.deepEqual(links('javascript:alert(1) data:text/html,x http://a.com vbscript:x file:///x'), []);
+	assert.deepEqual(links('<img src=x onerror=alert(1)> <script>x</script>'), []);
+});
+
+test('linkify: very long and repetitive text is handled quickly', { timeout: 10000 }, () => {
+	for (const input of ['https://['.repeat(3000), 'https://a.com/'.repeat(2000), 'https://'.repeat(3000), 'x'.repeat(25000), 'a https://a.com/x. '.repeat(1500)]) {
+		const started = performance.now();
+		assertWellFormed(input);
+		assert.ok(performance.now() - started < 2000, `${input.slice(0, 20)}... took too long`);
+	}
+});
+
+// ---- highlightRanges ---------------------------------------------------------------------------------------------
+
+test('highlightRanges: finds a word ignoring case and accents, with ranges on the original text', () => {
+	assert.deepEqual(logic.highlightRanges('Café au lait', ['cafe']), [{ start: 0, end: 4 }]);
+	assert.deepEqual(logic.highlightRanges('HELLO World', ['hello']), [{ start: 0, end: 5 }]);
+	assert.deepEqual(logic.highlightRanges('HELLO World', ['world']), [{ start: 6, end: 11 }]);
+	assert.deepEqual(logic.highlightRanges('crème BRÛLÉE', ['brulee']), [{ start: 6, end: 12 }]);
+});
+
+test('highlightRanges: words written like a search query line up with the text they came from', () => {
+	assert.deepEqual(marked('CAFÉ cafe café Cafe', logic.searchWords('  CAFÉ ')), ['CAFÉ', 'cafe', 'café', 'Cafe']);
+	assert.deepEqual(marked('Ñandú and ñandú', logic.searchWords('NANDU')), ['Ñandú', 'ñandú']);
+});
+
+test('highlightRanges: every occurrence is found, in order, whatever the order of the words', () => {
+	assert.deepEqual(logic.highlightRanges('a b a', ['a']), [{ start: 0, end: 1 }, { start: 4, end: 5 }]);
+	assert.deepEqual(logic.highlightRanges('foo bar', ['foo', 'bar']), [{ start: 0, end: 3 }, { start: 4, end: 7 }]);
+	assert.deepEqual(logic.highlightRanges('foo bar', ['bar', 'foo']), [{ start: 0, end: 3 }, { start: 4, end: 7 }]);
+	assert.deepEqual(logic.highlightRanges('foo bar foo', ['bar', 'foo', 'bar', 'foo']), [{ start: 0, end: 3 }, { start: 4, end: 7 }, { start: 8, end: 11 }]);
+});
+
+test('highlightRanges: overlapping and touching matches merge into one range', () => {
+	assert.deepEqual(logic.highlightRanges('foobar', ['foob', 'obar']), [{ start: 0, end: 6 }]); // overlap
+	assert.deepEqual(logic.highlightRanges('foobar', ['foo', 'bar']), [{ start: 0, end: 6 }]); // touching
+	assert.deepEqual(logic.highlightRanges('foobar', ['foobar', 'oob']), [{ start: 0, end: 6 }]); // one inside the other
+	assert.deepEqual(logic.highlightRanges('aaa', ['aa']), [{ start: 0, end: 3 }]); // a word overlapping itself
+	assert.deepEqual(logic.highlightRanges('foo bar', ['foo', 'bar']).length, 2); // a space between is not touching
+	assert.deepEqual(logic.highlightRanges('abcabc', ['abc', 'bca']), [{ start: 0, end: 6 }]);
+});
+
+test('highlightRanges: no words, empty words, no match or no text give no ranges', () => {
+	assert.deepEqual(logic.highlightRanges('some text', []), []);
+	assert.deepEqual(logic.highlightRanges('some text', ['']), []);
+	assert.deepEqual(logic.highlightRanges('some text', ['', '']), []);
+	assert.deepEqual(logic.highlightRanges('some text', undefined), []);
+	assert.deepEqual(logic.highlightRanges('some text', null), []);
+	assert.deepEqual(logic.highlightRanges('some text', 'text'), []);
+	assert.deepEqual(logic.highlightRanges('some text', [null, 5, {}, undefined]), []);
+	assert.deepEqual(logic.highlightRanges('some text', ['zzz']), []);
+	assert.deepEqual(logic.highlightRanges('some text', ['some text and more']), []);
+	assert.deepEqual(logic.highlightRanges('', ['a']), []);
+	for (const value of [undefined, null, 5, {}, ['text'], true]) assert.deepEqual(logic.highlightRanges(value, ['text']), []);
+});
+
+test('highlightRanges: words that are not strings are skipped while the others still match', () => {
+	assert.deepEqual(logic.highlightRanges('some text', [null, 'text', 5, '', 'some']), [{ start: 0, end: 4 }, { start: 5, end: 9 }]);
+});
+
+test('highlightRanges: words match literally, not as patterns', () => {
+	assert.deepEqual(marked('c++ (draft) c', ['c++', '(draft)']), ['c++', '(draft)']);
+	assert.deepEqual(logic.highlightRanges('a.b axb', ['.']), [{ start: 1, end: 2 }]);
+	assert.deepEqual(logic.highlightRanges('a|b', ['a|b']), [{ start: 0, end: 3 }]);
+	assert.deepEqual(logic.highlightRanges('x^y$', ['^', '$']), [{ start: 1, end: 2 }, { start: 3, end: 4 }]);
+	assert.deepEqual(logic.highlightRanges('(', ['(']), [{ start: 0, end: 1 }]);
+});
+
+test('highlightRanges: ranges use the original text even where whitespace is runs or odd spaces', () => {
+	assert.deepEqual(logic.highlightRanges('a   b', ['b']), [{ start: 4, end: 5 }]);
+	assert.deepEqual(logic.highlightRanges('Café\u00a0au\n\nlait', ['lait']), [{ start: 9, end: 13 }]);
+	assert.deepEqual(logic.highlightRanges('\t\n  hello', ['hello']), [{ start: 4, end: 9 }]);
+});
+
+test('highlightRanges: the range includes accents written as separate combining marks', () => {
+	// "cafe" + U+0301 is "café" in decomposed form: the highlighted word must keep its accent.
+	const decomposed = 'cafe\u0301 au lait';
+	assert.deepEqual(logic.highlightRanges(decomposed, ['cafe']), [{ start: 0, end: 5 }]);
+	assert.deepEqual(logic.highlightRanges(decomposed, ['caf']), [{ start: 0, end: 3 }]);
+	assert.deepEqual(logic.highlightRanges(decomposed, ['au']), [{ start: 6, end: 8 }]);
+	assert.deepEqual(logic.highlightRanges('xe\u0301\u0302y', ['e']), [{ start: 1, end: 4 }]); // two marks on one letter
+	assert.deepEqual(logic.highlightRanges('cafe\u0301', ['cafe']), [{ start: 0, end: 5 }]); // mark at the very end
+	assert.deepEqual(logic.highlightRanges('cafe\u0301', logic.searchWords('café')), [{ start: 0, end: 5 }]);
+	// The same word written precomposed has one character less.
+	assert.deepEqual(logic.highlightRanges('caf\u00e9', ['cafe']), [{ start: 0, end: 4 }]);
+});
+
+test('highlightRanges: emoji and other characters outside the BMP are never split', () => {
+	assert.deepEqual(logic.highlightRanges('😀 Café', ['cafe']), [{ start: 3, end: 7 }]);
+	assert.deepEqual(logic.highlightRanges('a😀b', ['😀']), [{ start: 1, end: 3 }]);
+	assert.deepEqual(logic.highlightRanges('a😀b', ['a', 'b']), [{ start: 0, end: 1 }, { start: 3, end: 4 }]);
+	// U+10400 is a capital letter outside the BMP; it must be lowercased as one character (to U+10428).
+	assert.deepEqual(logic.highlightRanges('\u{10400}bc', ['\u{10428}']), [{ start: 0, end: 2 }]);
+	assert.deepEqual(logic.highlightRanges('x\u{10400}\u{10401}', ['\u{10428}\u{10429}']), [{ start: 1, end: 5 }]);
+});
+
+test('highlightRanges: folds exactly like normalize, including letters that change shape when lowercased or decomposed', () => {
+	// "İ" lowercases to two code units ("i" plus a combining dot) and the dot is stripped.
+	assert.deepEqual(logic.highlightRanges('İSTANBUL', ['istanbul']), [{ start: 0, end: 8 }]);
+	// Korean syllables decompose into several jamo, so folded positions run ahead of the original ones.
+	assert.deepEqual(logic.highlightRanges('가나다', logic.searchWords('나')), [{ start: 1, end: 2 }]);
+	assert.deepEqual(logic.highlightRanges('가나다 라', logic.searchWords('다 라')), [{ start: 2, end: 3 }, { start: 4, end: 5 }]);
+	assert.deepEqual(logic.highlightRanges('가나다', ['\u1161']), [{ start: 0, end: 3 }]); // a vowel jamo inside every syllable
+	// A capital sigma ends a word as "ς" in normalize (which lowercases the whole text), so it must here too.
+	assert.deepEqual(logic.highlightRanges('ΑΣ', logic.searchWords('ΑΣ')), [{ start: 0, end: 2 }]);
+	assert.deepEqual(logic.highlightRanges('ΟΔΟΣ ΣΟΦΟΣ', logic.searchWords('οδος')), [{ start: 0, end: 4 }]);
+	assert.deepEqual(logic.highlightRanges('ΟΔΟΣ ΣΟΦΟΣ', logic.searchWords('σοφος')), [{ start: 5, end: 10 }]);
+	// The marks that give Japanese voicing meaning are not stripped, as in normalize.
+	assert.deepEqual(logic.highlightRanges('かがか', logic.searchWords('が')), [{ start: 1, end: 2 }]);
+});
+
+test('highlightRanges: for any text, the words of normalize(text) highlight exactly the words of the text', () => {
+	const samples = [
+		'Café ÑANDÚ and crème BRÛLÉE',
+		'cafe\u0301 nandu\u0303 İstanbul Ünï',
+		'가나다 라마 日本語 かが',
+		'😀 emoji 😀 Ünder 𐐀bc',
+		'C++ (draft) [x] a.b|c',
+		'ΟΔΟΣ ΑΘΗΝΑΣ Σίσυφος ΜΑΣ',
+	];
+	for (const sample of samples) {
+		const words = logic.searchWords(sample);
+		const ranges = logic.highlightRanges(sample, words);
+		assert.deepEqual(
+			ranges.map((range) => logic.normalize(sample.slice(range.start, range.end))),
+			words,
+			sample,
+		);
+	}
+});
+
+test('highlightRanges: ranges are sorted, never empty, never overlapping or touching, and never split a character', () => {
+	const pieces = ['a', 'A', 'é', 'e\u0301', 'E\u0301\u0302', 'b', ' ', '  ', '😀', '\u{10400}', '가', 'İ', 'x', '+', '(', 'aa', 'ab', 'ba', '\u00a0'];
+	const wordPool = ['a', 'b', 'e', 'ab', 'ba', 'aa', 'aaa', 'x', '+', '(', '😀', '\u{10428}', '\u1100', '\u1161', 'i', 'abab', 'é', 'x+'];
+	const random = seeded(987);
+	const pick = (list) => list[Math.floor(random() * list.length)];
+	for (let n = 0; n < 3000; n += 1) {
+		let input = '';
+		for (let i = 0, count = 1 + Math.floor(random() * 12); i < count; i += 1) input += pick(pieces);
+		const words = Array.from({ length: Math.floor(random() * 4) }, () => pick(wordPool));
+		const ranges = logic.highlightRanges(input, words);
+		const where = `${JSON.stringify(input)} ${JSON.stringify(words)} ${JSON.stringify(ranges)}`;
+		ranges.forEach((range, i) => {
+			assert.ok(Number.isInteger(range.start) && Number.isInteger(range.end), where);
+			assert.ok(range.start >= 0 && range.end <= input.length && range.start < range.end, where);
+			if (i > 0) assert.ok(ranges[i - 1].end < range.start, `sorted, apart: ${where}`);
+			for (const edge of [range.start, range.end]) {
+				const before = input.charCodeAt(edge - 1);
+				const after = input.charCodeAt(edge);
+				assert.ok(!(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff), `split pair: ${where}`);
+			}
+			assert.ok(!/^[\u0300-\u036f]/.test(input.slice(range.start)), `starts on a mark: ${where}`);
+			assert.ok(!/^[\u0300-\u036f]/.test(input.slice(range.end)), `a mark left behind: ${where}`);
+		});
+		// Something is highlighted exactly when some word occurs in the text folded character by character.
+		const folded = [...input].map((char) => char.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')).join('');
+		assert.equal(ranges.length > 0, words.some((word) => folded.includes(word)), where);
+	}
+});
+
+test('highlightRanges: never changes the words it is given', () => {
+	const words = Object.freeze(['b', 'a', 'b']);
+	assert.deepEqual(logic.highlightRanges('a b', words), [{ start: 0, end: 1 }, { start: 2, end: 3 }]);
+	assert.deepEqual([...words], ['b', 'a', 'b']);
+});
+
+test('highlightRanges: a long post with many matches is handled quickly', { timeout: 10000 }, () => {
+	const long = 'Café au lait, a long post. '.repeat(1000); // about 27,000 characters
+	const started = performance.now();
+	const ranges = logic.highlightRanges(long, ['cafe', 'long', 'a']);
+	assert.ok(ranges.length > 3000);
+	assert.ok(performance.now() - started < 2000);
+	assert.deepEqual(logic.highlightRanges('a'.repeat(25000), ['a']), [{ start: 0, end: 25000 }]);
+});
+
+// ---- languageLabel -----------------------------------------------------------------------------------------------
+
+test('languageLabel: the English name of a language code', () => {
+	assert.equal(logic.languageLabel('en'), 'English');
+	assert.equal(logic.languageLabel('pt'), 'Portuguese');
+	assert.equal(logic.languageLabel('ar'), 'Arabic');
+	assert.equal(logic.languageLabel('ja'), 'Japanese');
+});
+
+test('languageLabel: "und" is Undetermined, in any case', () => {
+	assert.equal(logic.languageLabel('und'), 'Undetermined');
+	assert.equal(logic.languageLabel('UND'), 'Undetermined');
+});
+
+test('languageLabel: a code Intl does not accept or know is shown as written', () => {
+	assert.equal(logic.languageLabel('en_US'), 'en_US'); // not a valid language tag
+	assert.equal(logic.languageLabel('zzzz'), 'zzzz'); // too long for a language
+	assert.equal(logic.languageLabel('not a language'), 'not a language');
+	assert.equal(logic.languageLabel('qaa'), 'qaa'); // valid but nameless: Intl gives the code back
+	assert.equal(logic.languageLabel('12'), '12');
+});
+
+test('languageLabel: a value that is not a string gives an empty string, never throws', () => {
+	for (const value of [undefined, null, 5, {}, []]) assert.equal(logic.languageLabel(value), '');
+	assert.equal(logic.languageLabel(''), '');
+});

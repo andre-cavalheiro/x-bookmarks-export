@@ -290,6 +290,17 @@ test('handle is lowercase and the author name falls back to the handle', () => {
 	assert.equal(loadOne({ tweetBy: undefined }).x.authorName, '');
 });
 
+test('a full name of only whitespace is no name: the author name falls back to the handle', () => {
+	for (const fullName of ['   ', '\t\n', '\u00a0', '']) {
+		const item = loadOne({ tweetBy: author('MixedCase', fullName) });
+		assert.equal(item.x.authorName, 'MixedCase', JSON.stringify(fullName));
+		assert.equal(item.x.handle, 'mixedcase');
+		assert.ok(item.x.search.includes('mixedcase'));
+	}
+	assert.equal(loadOne({ tweetBy: author('', '   ') }).x.authorName, ''); // no handle to fall back to
+	assert.equal(loadOne({ tweetBy: author('alice', '  Alice Ünder  ') }).x.authorName, 'Alice Ünder'); // a real name is trimmed too
+});
+
 test('search holds the normalized text, quoted text, author, handle, hashtags and links', () => {
 	const item = loadOne({
 		fullText: 'Café  Notes',
