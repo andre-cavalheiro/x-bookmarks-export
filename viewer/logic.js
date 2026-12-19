@@ -470,8 +470,34 @@
 		return `${date.getUTCDate()} ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
 	};
 
-	const TRAILING_PUNCTUATION = '.,;:!?)]}';
+	const TRAILING_PUNCTUATION = '.,;:!?]}'; // always left outside a link; ')' is handled separately, see trimAddress
 	const WORD_CHARACTER = /^[\p{L}\p{N}\p{M}_]$/u; // a link cannot start straight after one of these ("nothttps://x.com")
+
+	// The end of the address that starts at `start` and runs to `end`, with trailing punctuation cut off. A ")" is cut
+	// only while the address has more ")" than "(", so "https://en.wikipedia.org/wiki/Foo_(bar)" keeps its last
+	// parenthesis but "(see https://a.com/x)" does not.
+	function trimAddress(text, start, end) {
+		let open = -1; // the "(" and ")" still in the address, counted the first time a ")" ends it
+		let close = 0;
+		while (end > start) {
+			const last = text[end - 1];
+			if (last === ')') {
+				if (open < 0) {
+					open = 0;
+					for (let i = start; i < end; i += 1) {
+						if (text[i] === '(') open += 1;
+						else if (text[i] === ')') close += 1;
+					}
+				}
+				if (close <= open) break;
+				close -= 1;
+			} else if (!TRAILING_PUNCTUATION.includes(last)) {
+				break;
+			}
+			end -= 1;
+		}
+		return end;
+	}
 
 	// True when `value` parses as an https URL.
 	function isHttpsUrl(value) {
@@ -486,8 +512,8 @@
 	// exactly, and plain text between links is always one segment. Only addresses starting "https://" (any case) are
 	// links; whatever else is in the text ("http://", "javascript:", "data:", markup) stays plain text. The address
 	// stops at whitespace, "<", ">", quotes or a backtick, so a link can never carry markup, and trailing
-	// punctuation (including ")") is left outside. A link starts at the beginning of the text or after a character
-	// that is not a letter (with its accents), digit or underscore.
+	// punctuation is left outside (a ")" only when it has no "(" to close). A link starts at the beginning of the
+	// text or after a character that is not a letter (with its accents), digit or underscore.
 	api.linkify = function linkify(text) {
 		if (typeof text !== 'string') return [];
 		const segments = [];
@@ -511,8 +537,7 @@
 				const stop = addressEnd.exec(text);
 				runEnd = stop === null ? text.length : stop.index;
 			}
-			let end = runEnd;
-			while (end > start && TRAILING_PUNCTUATION.includes(text[end - 1])) end -= 1;
+			const end = trimAddress(text, start, runEnd);
 			if (!isHttpsUrl(text.slice(start, end))) continue;
 
 			if (plainFrom < start) segments.push({ type: 'text', value: text.slice(plainFrom, start) });

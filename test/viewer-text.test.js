@@ -175,8 +175,31 @@ test('linkify: trailing punctuation stays outside the link', () => {
 	assert.deepEqual(logic.linkify('https://)'), [text('https://)')]);
 });
 
-test('linkify: a closing parenthesis is always left outside the link, even one that belongs to the address', () => {
-	assert.deepEqual(logic.linkify('https://en.wikipedia.org/wiki/Foo_(bar)'), [link('https://en.wikipedia.org/wiki/Foo_(bar'), text(')')]);
+test('linkify: a closing parenthesis that closes one inside the address stays in the link', () => {
+	const wiki = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+	assert.deepEqual(logic.linkify(wiki), [link(wiki)]);
+	assert.deepEqual(logic.linkify(`read ${wiki} now`), [text('read '), link(wiki), text(' now')]);
+	assert.deepEqual(logic.linkify(`${wiki}.`), [link(wiki), text('.')]); // the full stop goes, then the balanced ")" is kept
+	assert.deepEqual(logic.linkify(`${wiki}?!`), [link(wiki), text('?!')]);
+	assert.deepEqual(logic.linkify(`(${wiki})`), [text('('), link(wiki), text(')')]); // the outer ")" is the unbalanced one
+	assert.deepEqual(logic.linkify('https://a.com/(a)(b)'), [link('https://a.com/(a)(b)')]);
+	assert.deepEqual(logic.linkify('https://a.com/f(g(x))'), [link('https://a.com/f(g(x))')]);
+	assert.deepEqual(logic.linkify('https://a.com/(x'), [link('https://a.com/(x')]); // an unclosed "(" is just part of the address
+});
+
+test('linkify: a closing parenthesis with no opening one in the address is left outside, one at a time', () => {
+	assert.deepEqual(logic.linkify('(see https://a.com/x)'), [text('(see '), link('https://a.com/x'), text(')')]);
+	assert.deepEqual(logic.linkify('https://a.com/x).'), [link('https://a.com/x'), text(').')]); // the full stop goes, then the ")"
+	assert.deepEqual(logic.linkify('https://a.com/x)))'), [link('https://a.com/x'), text(')))')]);
+	assert.deepEqual(logic.linkify('(see https://a.com/x), ok'), [text('(see '), link('https://a.com/x'), text('), ok')]);
+	// Only the unbalanced ones go: the balance is checked again each time a ")" is the last character.
+	assert.deepEqual(logic.linkify('https://en.wikipedia.org/wiki/Foo_(bar))'), [link('https://en.wikipedia.org/wiki/Foo_(bar)'), text(')')]);
+	assert.deepEqual(logic.linkify('https://en.wikipedia.org/wiki/Foo_(bar)),'), [link('https://en.wikipedia.org/wiki/Foo_(bar)'), text('),')]);
+	assert.deepEqual(logic.linkify('https://a.com/(a))'), [link('https://a.com/(a)'), text(')')]);
+	assert.deepEqual(logic.linkify('https://a.com/(a)))'), [link('https://a.com/(a)'), text('))')]);
+	assert.deepEqual(logic.linkify('https://a.com/f(x)?)'), [link('https://a.com/f(x)'), text('?)')]);
+	// A "(" before the link does not balance a ")" after it: only the address itself counts.
+	assert.deepEqual(logic.linkify('(https://a.com/x)'), [text('('), link('https://a.com/x'), text(')')]);
 });
 
 test('linkify: a link starts at the beginning or after a character that is not a letter, digit or underscore', () => {
@@ -237,7 +260,11 @@ function assertWellFormed(input) {
 		const where = `${JSON.stringify(segment.value)} in ${JSON.stringify(input)}`;
 		assert.match(segment.value, /^https:\/\//i, where);
 		assert.doesNotMatch(segment.value, /[\s<>"'`\u0000-\u001f\u007f-\u009f]/, where);
-		assert.doesNotMatch(segment.value, /[.,;:!?)\]}]$/, where);
+		assert.doesNotMatch(segment.value, /[.,;:!?\]}]$/, where);
+		if (segment.value.endsWith(')')) {
+			// A closing parenthesis is only kept when the address has one "(" for each ")".
+			assert.ok(segment.value.split('(').length >= segment.value.split(')').length, `unbalanced ")" kept: ${where}`);
+		}
 		assert.equal(new URL(segment.value).protocol, 'https:', where);
 	});
 }
@@ -258,6 +285,8 @@ const HOSTILE = [
 	'_https://x.com',
 	'(https://a.com/x).',
 	'https://a.com/x).,;:!?]}',
+	'https://en.wikipedia.org/wiki/Foo_(bar).',
+	'(https://en.wikipedia.org/wiki/Foo_(bar)))',
 	'https://',
 	'https://https://https://',
 	'https://a.com/https://b.com',
@@ -294,7 +323,7 @@ test('linkify: a link is never made from a non-https scheme, however it is hidde
 });
 
 test('linkify: very long and repetitive text is handled quickly', { timeout: 10000 }, () => {
-	for (const input of ['https://['.repeat(3000), 'https://a.com/'.repeat(2000), 'https://'.repeat(3000), 'x'.repeat(25000), 'a https://a.com/x. '.repeat(1500)]) {
+	for (const input of ['https://['.repeat(3000), 'https://a.com/'.repeat(2000), 'https://'.repeat(3000), 'https://a)'.repeat(2500), ')'.repeat(25000), 'https://a.com/'.concat(')'.repeat(25000)), 'x'.repeat(25000), 'a https://a.com/x. '.repeat(1500)]) {
 		const started = performance.now();
 		assertWellFormed(input);
 		assert.ok(performance.now() - started < 2000, `${input.slice(0, 20)}... took too long`);
