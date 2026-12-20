@@ -76,7 +76,7 @@ const VIEWER_COLOURS = [
 	['result line', '#result-count'],
 	['handle', '#list .handle'],
 	['post date', '#list .post-date'],
-	['engagement counts', '#list .counts'],
+	['engagement counts', '#list .actions .num'],
 	['"Open on X" link', '#list .open-link'],
 	['link in a post', '#list .text-link'],
 	['highlighted word', '#list mark'],
@@ -483,7 +483,7 @@ export function themeChecks(check) {
 				const marks = [...document.querySelectorAll('#list mark')];
 				return marks.length > 0 && marks.every((mark) => mark.textContent.toLowerCase().split(word).join('') === ''); // only this search's words are marked: the list was drawn again
 			}, search, { timeout: 5000 });
-			const contexts = await page.evaluate(() => Object.fromEntries(Object.entries({ handle: '.handle', name: '.author-name', post: '.bookmark > .post-body .post-text', quoted: '.quoted .post-text', link: 'a' }).map(([key, inside]) => [key, document.querySelector(`#list ${inside} mark`) !== null])));
+			const contexts = await page.evaluate(() => Object.fromEntries(Object.entries({ handle: '.handle', name: '.author-name', post: '.card-main > .post-body .post-text', quoted: '.quoted .post-text', link: 'a' }).map(([key, inside]) => [key, document.querySelector(`#list ${inside} mark`) !== null])));
 			const wanted = search === 'e' ? ['handle', 'name', 'post', 'quoted', 'link'] : ['handle', 'name'];
 			const missing = wanted.filter((key) => !contexts[key]);
 			assert(missing.length === 0, `the search "${search}" marks no word in: ${missing.join(', ')}, so those are not looked at`);
@@ -508,7 +508,7 @@ export function themeChecks(check) {
 				['"Open another file"', '#open-another'],
 				['handle', '#list .handle'],
 				['post date', '#list .post-date'],
-				['engagement counts', '#list .counts'],
+				['engagement counts', '#list .actions .num'],
 				['"Open on X" link', '#list .open-link'],
 				['badge', '#list .badge'],
 				['option text', '#filters .option:not(.is-empty) .option-text'],
