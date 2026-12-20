@@ -396,6 +396,7 @@ mark {
 #results {
 	flex: 1 1 0;
 	min-width: 0;
+	width: 100%; /* under the panel (narrow screens) too, whatever the width of its content: the auto margins would shrink it to that */
 	max-width: 37.5rem;
 	margin-inline: auto;
 }
@@ -714,9 +715,10 @@ mark {
 
 /* Each bookmark as X draws a post: the avatar in a 40px column, everything else beside it, cards separated by hairlines
    across the whole column. content-visibility clips painting at the padding box; the 16px padding leaves room for the focus
-   rings of the links and buttons at the card's edges. */
+   rings of the links and buttons at the card's edges. The padding and the avatar column are in px, as on X, so that enlarged
+   text keeps a column of its own to wrap in. */
 .bookmark {
-	padding: 0.75rem 1rem;
+	padding: 12px 16px;
 	background: linear-gradient(var(--line), var(--line)) center bottom / 100% 1px no-repeat;
 	content-visibility: auto;
 	contain-intrinsic-size: auto 11rem;
@@ -734,7 +736,7 @@ mark {
 
 .repost-label {
 	margin: 0 0 0.25rem;
-	padding-left: 3.25rem; /* in line with the text, past the avatar column */
+	padding-left: 52px; /* in line with the text, past the avatar column */
 	font-size: 0.8125rem;
 	font-weight: 700;
 	line-height: 1rem;
@@ -743,8 +745,8 @@ mark {
 
 .card {
 	display: grid;
-	grid-template-columns: 2.5rem minmax(0, 1fr);
-	column-gap: 0.75rem;
+	grid-template-columns: 40px minmax(0, 1fr);
+	column-gap: 12px;
 }
 
 .avatar {
@@ -752,13 +754,13 @@ mark {
 	position: relative;
 	display: grid;
 	place-items: center;
-	width: 2.5rem;
-	height: 2.5rem;
+	width: 40px;
+	height: 40px;
 	border-radius: 50%;
 	overflow: hidden;
 	background: hsl(var(--avatar-hue) 38% 34%);
 	color: #fff;
-	font-size: 0.9rem;
+	font-size: 15px; /* fixed, like the circle it sits in */
 	font-weight: 600;
 	letter-spacing: 0.02em;
 	line-height: 1;
@@ -831,7 +833,6 @@ a.post-date:hover {
 
 .post-date {
 	text-decoration: none;
-	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
 
