@@ -18,6 +18,8 @@
 	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
 	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
 	const NUMBER = new Intl.NumberFormat('en');
+	const THEME_KEY = 'bookmarks-viewer-theme'; // the browser's local storage key for the theme the person chose, if they did
+	const THEMES = ['light', 'dim', 'lights-out']; // the values of data-theme; "system" is no data-theme at all
 	const GROUP_LABELS = { none: 'None', folder: 'Folder', author: 'Author', month: 'Month', language: 'Language', domain: 'Link domain' };
 	const SORT_LABELS = { bookmarked: 'Bookmarked', date: 'Post date', likes: 'Likes', views: 'Views', author: 'Author' };
 	// The direction button's text for each sort: [the sort's own direction, reversed].
@@ -1214,6 +1216,43 @@
 		});
 	}
 
+	// ---- theme ------------------------------------------------------------------------------------------------------
+
+	// The page has three themes (styles.css). Until the person picks one, there is no data-theme on <html> and the system
+	// setting decides. The pick is kept in the browser's local storage; a page that may not use storage (file:// in some
+	// browsers, a sandbox, a full disk) still switches theme, only for as long as it stays open, so a failing read or write
+	// is never reported.
+
+	function storedTheme() {
+		try {
+			const value = window.localStorage.getItem(THEME_KEY);
+			return THEMES.includes(value) ? value : 'system';
+		} catch {
+			return 'system';
+		}
+	}
+
+	function keepTheme(choice) {
+		try {
+			if (choice === 'system') window.localStorage.removeItem(THEME_KEY);
+			else window.localStorage.setItem(THEME_KEY, choice);
+		} catch {
+			// not kept: the choice holds until the page is closed
+		}
+	}
+
+	// `choice` is "system" or one of THEMES; anything else counts as "system".
+	function showTheme(choice) {
+		if (THEMES.includes(choice)) document.documentElement.setAttribute('data-theme', choice);
+		else document.documentElement.removeAttribute('data-theme');
+	}
+
+	function onThemeChange() {
+		const choice = THEMES.includes(els.theme.value) ? els.theme.value : 'system';
+		showTheme(choice);
+		keepTheme(choice);
+	}
+
 	// One <option> per key, named by `labels`.
 	function fillSelect(select, keys, labels) {
 		select.replaceChildren(
@@ -1226,7 +1265,10 @@
 	}
 
 	function init() {
+		const theme = storedTheme();
+		showTheme(theme); // first of all, so the first paint is in the theme the person chose
 		const ids = {
+			theme: 'theme',
 			chooser: 'chooser',
 			dropZone: 'drop-zone',
 			chooseFile: 'choose-file',
@@ -1281,6 +1323,8 @@
 			showMore: 'show-more',
 		};
 		for (const [key, id] of Object.entries(ids)) els[key] = $(id);
+		els.theme.value = theme;
+		els.theme.addEventListener('change', onThemeChange); // not through listen(): this draws nothing and cannot fail
 		els.viewerTitle.tabIndex = -1;
 		fillSelect(els.groupBy, L.GROUP_KEYS, GROUP_LABELS);
 		fillSelect(els.sortBy, L.SORT_KEYS, SORT_LABELS);

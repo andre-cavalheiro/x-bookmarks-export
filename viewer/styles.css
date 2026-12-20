@@ -1,42 +1,79 @@
 /* Layout idea: one calm reading column, like a well-kept notebook, with the filters in a quiet margin beside it;
    posts are separated by hairlines, not boxed. */
-:root {
-	color-scheme: light;
-	--paper: #f5f6f8;
-	--ink: #1c2128;
-	--muted: #5a6370;
-	--dimmed: #7b8490; /* options with no results: still 3:1 on --paper */
-	--line: #d9dde3;
-	--accent: #1f5f7a;
-	--alert: #8a3b12;
 
+:root {
 	--font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
 	--font-body: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 	--font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-	:root:not([data-theme='light']) {
-		color-scheme: dark;
-		--paper: #12161b;
-		--ink: #e4e7eb;
-		--muted: #9ba5b1;
-		--dimmed: #6e7783;
-		--line: #2b323b;
-		--accent: #7cc4dd;
-		--alert: #f0a56f;
-	}
+/* Three themes after X's: Light, Dim and Lights Out. With no data-theme on <html> the system setting decides (light is Light,
+   dark is Dim); data-theme="light" | "dim" | "lights-out" is the person's own choice and beats it (see "theme" in app.js).
+   Each theme gives every token below. --paper, --ink, --muted, --line and --accent are X's own values; the rest are worked
+   out so that text is 4.5:1 or more (--dimmed, for options with no results, is the one deliberate exception: 3:1) and the
+   parts that make a control out are 3:1 or more, wherever they are drawn:
+   --accent-text   the accent as the colour of words (links, chips, the focus ring); X's blue itself is only 3:1 on white
+   --on-accent     words on a button filled with --accent
+   --control-line  the outline of buttons, fields and selects (--line is for hairlines that only separate) */
+:root,
+:root[data-theme='light'] {
+	color-scheme: light;
+	--paper: #ffffff;
+	--ink: #0f1419;
+	--muted: #536471;
+	--dimmed: #76838d; /* options with no results: 3:1 on --paper, and clearly dimmer than --muted */
+	--line: #eff3f4;
+	--accent: #1d9bf0;
+	--accent-text: #0a66ad;
+	--on-accent: #0f1419;
+	--control-line: #85929c;
+	--alert: #8a3b12;
 }
 
-:root[data-theme='dark'] {
+:root[data-theme='dim'] {
 	color-scheme: dark;
-	--paper: #12161b;
-	--ink: #e4e7eb;
-	--muted: #9ba5b1;
-	--dimmed: #6e7783;
-	--line: #2b323b;
-	--accent: #7cc4dd;
+	--paper: #15202b;
+	--ink: #f7f9f9;
+	--muted: #8b98a5;
+	--dimmed: #66737f;
+	--line: #38444d;
+	--accent: #1d9bf0;
+	--accent-text: #53b4f4; /* the accent itself is 3.9:1 under a search match, so words in it are a little lighter */
+	--on-accent: #0f1419;
+	--control-line: #62717e;
 	--alert: #f0a56f;
+}
+
+:root[data-theme='lights-out'] {
+	color-scheme: dark;
+	--paper: #000000;
+	--ink: #e7e9ea;
+	--muted: #71767b;
+	--dimmed: #5c6166;
+	--line: #2f3336;
+	--accent: #1d9bf0;
+	--accent-text: #1d9bf0;
+	--on-accent: #0f1419;
+	--control-line: #5a5f64;
+	--alert: #f0a56f;
+}
+
+/* Dim's tokens again, for a dark system with no choice made (CSS cannot share one list between a media query and an attribute
+   rule): keep this block equal to the Dim one above. */
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme]) {
+		color-scheme: dark;
+		--paper: #15202b;
+		--ink: #f7f9f9;
+		--muted: #8b98a5;
+		--dimmed: #66737f;
+		--line: #38444d;
+		--accent: #1d9bf0;
+		--accent-text: #53b4f4;
+		--on-accent: #0f1419;
+		--control-line: #62717e;
+		--alert: #f0a56f;
+	}
 }
 
 /* ---- base ------------------------------------------------------------------------------------------------------ */
@@ -85,7 +122,7 @@ code {
 }
 
 a {
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 img {
@@ -93,14 +130,14 @@ img {
 }
 
 mark {
-	background: color-mix(in srgb, var(--accent) 22%, var(--paper)); /* a link inside a match keeps 4.5:1 */
+	background: color-mix(in srgb, var(--accent) 22%, var(--paper)); /* a link inside a match keeps 4.5:1 in every theme */
 	color: inherit;
 	border-radius: 2px;
 	padding: 0 0.1em;
 }
 
 :focus-visible {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 	border-radius: 2px;
 }
@@ -130,7 +167,7 @@ mark {
 	font-size: 0.95rem;
 	color: var(--ink);
 	background: transparent;
-	border: 1px solid var(--line);
+	border: 1px solid var(--control-line);
 	border-radius: 6px;
 	padding: 0.45rem 0.9rem;
 	cursor: pointer;
@@ -144,12 +181,24 @@ mark {
 .button.primary {
 	background: var(--accent);
 	border-color: var(--accent);
-	color: var(--paper);
+	color: var(--on-accent);
 	font-weight: 600;
 }
 
 .button.primary:hover {
-	background: color-mix(in srgb, var(--accent) 85%, var(--ink));
+	background: color-mix(in srgb, var(--accent) 80%, white); /* lighter, so the words on it only gain contrast */
+}
+
+/* ---- theme control ----------------------------------------------------------------------------------------------- */
+
+/* One select above both screens (the chooser and the viewer), so it is in the same place on each. It is a .control, so it is
+   styled, ringed and sized like the group and sort selects, and 44px tall on a phone. */
+
+#theme-bar {
+	display: flex;
+	justify-content: flex-end;
+	margin-bottom: 1rem;
+	font-size: 0.9rem;
 }
 
 /* ---- chooser ----------------------------------------------------------------------------------------------------- */
@@ -163,7 +212,7 @@ mark {
 }
 
 #drop-zone {
-	border: 2px dashed var(--line);
+	border: 2px dashed var(--control-line);
 	border-radius: 12px;
 	padding: 2.5rem 1.5rem;
 	text-align: center;
@@ -172,6 +221,10 @@ mark {
 #drop-zone.dragging {
 	border-color: var(--accent);
 	background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+}
+
+#drop-zone.dragging .hint {
+	color: var(--ink); /* the tint behind it would take --muted under 4.5:1 in Lights Out */
 }
 
 #drop-zone p {
@@ -229,7 +282,7 @@ mark {
 	font-weight: 600;
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
-	color: var(--accent);
+	color: var(--accent-text);
 	border: 1px solid currentColor;
 	border-radius: 4px;
 	padding: 0.05rem 0.4rem;
@@ -362,7 +415,7 @@ mark {
 	font: inherit;
 	color: var(--ink);
 	background: var(--paper);
-	border: 1px solid var(--line);
+	border: 1px solid var(--control-line);
 	border-radius: 6px;
 	padding: 0.4rem 0.6rem;
 	line-height: 1.3;
@@ -377,7 +430,7 @@ mark {
    rule at the top of this file already rings it and this one repeats it. It stays for browsers where a date field may not count
    as a field that takes typed input; they were not available to try, and a second identical outline costs nothing. */
 #filters input[type='date']:focus {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 }
 
@@ -502,7 +555,7 @@ mark {
 	font: inherit;
 	color: var(--ink);
 	background: var(--paper);
-	border: 1px solid var(--line);
+	border: 1px solid var(--control-line);
 	border-radius: 6px;
 	padding: 0.3rem 0.4rem;
 	line-height: 1.3;
@@ -542,7 +595,7 @@ mark {
 	font: inherit;
 	font-size: 0.85rem;
 	line-height: 1.4;
-	color: var(--accent);
+	color: var(--accent-text);
 	background: color-mix(in srgb, var(--accent) 12%, var(--paper));
 	border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--paper));
 	border-radius: 999px;
@@ -553,7 +606,7 @@ mark {
 }
 
 .filter-chip:hover {
-	border-color: var(--accent);
+	border-color: var(--accent-text);
 }
 
 .chip-cross {
@@ -564,7 +617,7 @@ mark {
 .chips-clear {
 	font: inherit;
 	font-size: 0.85rem;
-	color: var(--accent);
+	color: var(--accent-text);
 	background: none;
 	border: 0;
 	padding: 0.1rem 0.3rem;
@@ -610,7 +663,7 @@ mark {
 }
 
 .group-toggle:hover .group-label {
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .group-label {
@@ -760,7 +813,7 @@ mark {
 .text-toggle {
 	font: inherit;
 	font-size: 0.9rem;
-	color: var(--accent);
+	color: var(--accent-text);
 	background: none;
 	border: 0;
 	padding: 0.15rem 0;
@@ -814,7 +867,7 @@ mark {
 }
 
 .chip {
-	color: var(--accent);
+	color: var(--accent-text);
 	background: color-mix(in srgb, var(--accent) 12%, var(--paper));
 	border: 1px solid transparent;
 }

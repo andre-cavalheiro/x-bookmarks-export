@@ -318,11 +318,18 @@ export function keepChecks(check) {
 		assert(JSON.stringify(shape) === JSON.stringify({ databases: ['x-bookmarks-viewer@1'], stores: ['files'], keys: ['last-export'], blocked: false, local: 0, session: 0, cookie: '', caches: [] }), `the storage looks like ${JSON.stringify(shape)} (blocked: true means a connection was left open)`);
 	});
 
-	check('keep: the source keeps only the file text, in IndexedDB: no localStorage, sessionStorage, cookies or cache storage', async () => {
-		for (const name of ['app.js', 'store.js']) {
-			const found = readFileSync(join(VIEWER_DIR, name), 'utf8').match(/localStorage|sessionStorage|document\.cookie|caches\.|cookieStore|navigator\.storage/g);
-			assert(found === null, `${name} uses ${found?.join(', ')}`);
-		}
+	// The one use of localStorage is the theme choice (a value from a short list, under its own key), so a page that may not use
+	// storage still works; the file text goes nowhere but IndexedDB. store.js uses none of these at all.
+	check('keep: the source keeps only the file text, in IndexedDB: no localStorage (bar the colour choice), sessionStorage, cookies or cache storage', async () => {
+		const storage = /localStorage|sessionStorage|document\.cookie|caches\.|cookieStore|navigator\.storage/g;
+		const store = readFileSync(join(VIEWER_DIR, 'store.js'), 'utf8').match(storage);
+		assert(store === null, `store.js uses ${store?.join(', ')}`);
+		const app = readFileSync(join(VIEWER_DIR, 'app.js'), 'utf8');
+		const themeUse = /window\.localStorage\.(?:getItem\(THEME_KEY\)|removeItem\(THEME_KEY\)|setItem\(THEME_KEY, choice\))/g;
+		assert((app.match(themeUse) ?? []).length === 3, `app.js should read, write and remove only the theme choice in localStorage, once each: ${(app.match(themeUse) ?? []).join(' | ')}`);
+		assert(app.includes("const THEME_KEY = 'bookmarks-viewer-theme';"), 'the key of the theme choice is not "bookmarks-viewer-theme"');
+		const others = app.replace(themeUse, '').match(storage);
+		assert(others === null, `app.js uses ${others?.join(', ')}`);
 	});
 
 	// The store's three limits: it creates the database only when asked to save, a save that gives up waiting leaves nothing

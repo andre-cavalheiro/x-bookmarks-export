@@ -1,5 +1,6 @@
-// Checks for keyboard use, focus rings, dimmed options, group headers' aria-controls, and colour contrast in the light and
-// dark themes. Contrast is worked out in the page from computed colours (scripts/viewer-check/measure.mjs).
+// Checks for keyboard use, focus rings, dimmed options and group headers' aria-controls, in each of the three themes. The
+// colour contrast of everything else, and the themes themselves, are in checks-themes.mjs. Contrast is worked out in the page
+// from computed colours (scripts/viewer-check/measure.mjs).
 import { assert } from './expectations.mjs';
 import { ROWS, chooseFile, waitForRows, loadBig, setGroup, groupHeader, resize } from './ui.mjs';
 import { installMeasure } from './measure.mjs';
@@ -11,6 +12,7 @@ async function openExample(page) {
 }
 
 // The page's theme: `attribute` is data-theme on <html> (null removes it), `system` the emulated colour-scheme preference.
+// Each theme is set against a system setting that would give another one, so the attribute is what is being tested.
 async function setTheme(page, { attribute = null, system = 'light' } = {}) {
 	await page.emulateMedia({ colorScheme: system });
 	await page.evaluate((value) => {
@@ -20,42 +22,9 @@ async function setTheme(page, { attribute = null, system = 'light' } = {}) {
 }
 
 const THEMES = [
-	['light', { attribute: null, system: 'light' }],
-	['dark (data-theme="dark")', { attribute: 'dark', system: 'light' }],
-	['dark (system setting)', { attribute: null, system: 'dark' }],
-];
-
-// [what, selector, least ratio]: body-size text needs 4.5:1 (large text 3:1); dimmed text and non-text parts 3:1.
-const COLOURS = [
-	['body text', 'body'],
-	['header summary', '#summary'],
-	['result line', '#result-count'],
-	['handle', '#list .handle'],
-	['post date', '#list .post-date'],
-	['engagement counts', '#list .counts'],
-	['"Open on X" link', '#list .open-link'],
-	['link in a post', '#list .text-link'],
-	['highlighted word', '#list mark'],
-	['highlighted word in a link', '#list a mark'],
-	['"Show more"', '#list .text-toggle'],
-	['button', '#open-another'],
-	['primary button (text on fill)', '#choose-file'],
-	['direction button', '#sort-reverse'],
-	['"Filters" button', '#filters-toggle'],
-	['filter chip', '#chips .filter-chip'],
-	['"Clear all" beside the chips', '#chips-clear'],
-	['folder chip', '#list .folder-chip'],
-	['badge', '#list .badge'],
-	['panel heading', '#filters legend'],
-	['option text', '#filters .option:not(.is-empty) .option-text'],
-	['option count', '#filters .option:not(.is-empty) .option-count'],
-	['dimmed option text', '#filters .option.is-empty .option-text', 3],
-	['dimmed option count', '#filters .option.is-empty .option-count', 3],
-	['group count', '#list .group-count'],
-	['folder note', '#group-note'],
-	['"Example data" badge', '#example-label'],
-	['partial-export banner', '#partial-banner'],
-	['file message', '#load-message'],
+	['Light', { attribute: 'light', system: 'dark' }],
+	['Dim', { attribute: 'dim', system: 'light' }],
+	['Lights Out', { attribute: 'lights-out', system: 'light' }],
 ];
 
 export function accessChecks(check) {
@@ -93,7 +62,7 @@ export function accessChecks(check) {
 		assert(reached === total.stops, `${what}: Tab reached ${reached} of ${total.stops} controls`);
 	}
 
-	check('keyboard: Tab reaches every control in page order, each with a visible, unclipped focus ring of at least 3:1, light and dark, at 1200px and at 390px', async ({ page }) => {
+	check('keyboard: Tab reaches every control in page order, each with a visible, unclipped focus ring of at least 3:1, in Light, Dim and Lights Out, at 1200px and at 390px', async ({ page }) => {
 		await openExample(page);
 		await setGroup(page, 'folder'); // group headers
 		await page.check('#has-links'); // a chip, dimmed options in the panel, and the long post with a link past its clamp
@@ -102,7 +71,7 @@ export function accessChecks(check) {
 		for (const width of [1200, 390]) {
 			await resize(page, width, width === 390 ? 844 : 900);
 			if ((await page.getAttribute('#filters-toggle', 'aria-expanded')) === 'false') await page.click('#filters-toggle'); // the phone layout folds the panel behind "Filters"
-			for (const [theme, setting] of THEMES.slice(0, 2)) {
+			for (const [theme, setting] of THEMES) {
 				await setTheme(page, setting);
 				await tabThrough(page, `${width}px, ${theme}`);
 			}
@@ -114,7 +83,7 @@ export function accessChecks(check) {
 		await installMeasure(page);
 		await page.fill('#search', 'ñandú'); // Spanish: the other languages drop to 0 and are dimmed
 		await page.waitForFunction(() => document.querySelectorAll('#language-options .option.is-empty').length >= 2, null, { timeout: 5000 });
-		for (const [theme, setting] of THEMES.slice(0, 2)) {
+		for (const [theme, setting] of THEMES) {
 			await setTheme(page, setting);
 			await page.evaluate(() => document.querySelector('#language-options .option.is-empty input').focus());
 			await page.keyboard.press('Shift+Tab');
@@ -156,46 +125,5 @@ export function accessChecks(check) {
 		assert(new Set(headers.map((header) => header.id)).size === headers.length, 'two headers point at the same id');
 		const closed = headers.filter((header) => header.expanded === 'false');
 		assert(closed.length === 1 && closed[0].rows === 0, `the closed group: ${JSON.stringify(closed)}`);
-	});
-
-	check('contrast: text, links, buttons, chips, badges and counts meet WCAG in light, dark (data-theme) and dark (system setting)', async ({ page }) => {
-		await openExample(page);
-		await setGroup(page, 'folder');
-		await page.fill('#search', 'read'); // highlighted words (also inside links), a chip, and dimmed options
-		await page.waitForFunction(() => document.querySelector('#list mark') !== null && document.querySelector('#filters .option.is-empty') !== null, null, { timeout: 5000 });
-		await page.evaluate(() => {
-			for (const node of document.querySelectorAll('#list .text-toggle')) node.hidden = false; // measured even when not needed here
-		});
-		const failures = [];
-		for (const [theme, setting] of THEMES) {
-			await setTheme(page, setting);
-			const results = await page.evaluate((colours) => colours.map(([what, selector, least]) => {
-				const node = document.querySelector(selector);
-				if (node === null) return { what, missing: selector };
-				const { ratio, large } = window.__measure.textContrast(node);
-				return { what, ratio, least: least ?? (large ? 3 : 4.5) };
-			}), COLOURS);
-			for (const result of results) {
-				if (result.missing) failures.push(`${theme}: nothing matches ${result.missing} (${result.what})`);
-				else if (result.ratio < result.least) failures.push(`${theme}: ${result.what} is ${result.ratio.toFixed(2)}:1, needs ${result.least}:1`);
-			}
-		}
-		assert(failures.length === 0, `${failures.length} problems: ${failures.slice(0, 8).join('; ')}`);
-	});
-
-	check('themes: data-theme="light" wins over a dark system setting; with no data-theme the system setting decides', async ({ page }) => {
-		await openExample(page);
-		const palette = () => page.evaluate(() => ({ paper: window.__measure.rgba(getComputedStyle(document.body).backgroundColor).join(), ink: window.__measure.rgba(getComputedStyle(document.body).color).join(), scheme: getComputedStyle(document.documentElement).colorScheme }));
-		await setTheme(page, { attribute: null, system: 'light' });
-		const light = await palette();
-		await setTheme(page, { attribute: null, system: 'dark' });
-		const dark = await palette();
-		assert(light.paper !== dark.paper && light.ink !== dark.ink && dark.scheme === 'dark', `a dark system setting does not darken the page: ${JSON.stringify({ light, dark })}`);
-		await setTheme(page, { attribute: 'light', system: 'dark' });
-		const forced = await palette();
-		assert(JSON.stringify(forced) === JSON.stringify(light), `data-theme="light" under a dark system setting gives ${JSON.stringify(forced)}, expected the light palette ${JSON.stringify(light)}`);
-		await setTheme(page, { attribute: 'dark', system: 'light' });
-		const forcedDark = await palette();
-		assert(JSON.stringify(forcedDark) === JSON.stringify(dark), `data-theme="dark" under a light system setting gives ${JSON.stringify(forcedDark)}, expected ${JSON.stringify(dark)}`);
 	});
 }

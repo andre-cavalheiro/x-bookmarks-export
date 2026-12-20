@@ -27,6 +27,7 @@ import { clampChecks } from './viewer-check/checks-clamp.mjs';
 import { scaleChecks } from './viewer-check/checks-scale.mjs';
 import { untrustedChecks } from './viewer-check/checks-untrusted.mjs';
 import { embeddedChecks } from './viewer-check/checks-embedded.mjs';
+import { themeChecks } from './viewer-check/checks-themes.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
@@ -47,6 +48,7 @@ clampChecks(check);
 scaleChecks(check);
 untrustedChecks(check);
 embeddedChecks(check);
+themeChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 
