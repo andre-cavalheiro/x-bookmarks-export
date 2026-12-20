@@ -100,12 +100,18 @@
 		return POST_ID.test(digits) ? `https://x.com/i/status/${digits}` : null;
 	};
 
-	const AVATAR_HOSTS = ['twimg.com'];
+	const TWIMG_HOSTS = ['twimg.com'];
+
+	// The one check for every picture and video address from the file (avatars, photos, videos, posters): the value itself when
+	// it is an https address on twimg.com (X's media host: pbs., video., abs. and so on) or a subdomain of it, else null.
+	function twimgUrl(value) {
+		return httpsLinkOn(value, TWIMG_HOSTS);
+	}
 
 	// The picture address when it is an https address on twimg.com (X's picture host) or a subdomain of it, else null. The
 	// page makes no request for any other picture address.
 	api.avatarUrl = function avatarUrl(value) {
-		return httpsLinkOn(value, AVATAR_HOSTS);
+		return twimgUrl(value);
 	};
 
 	const MEDIA_KINDS = ['photo', 'video', 'gif'];
@@ -534,13 +540,131 @@
 
 	const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+	// The Date for epoch milliseconds, a date string or a Date; null when the value is missing or not a readable date.
+	function readDate(value) {
+		const readable = typeof value === 'number' || typeof value === 'string' || Object.prototype.toString.call(value) === '[object Date]';
+		const date = readable ? new Date(value) : null;
+		return date === null || Number.isNaN(date.getTime()) ? null : date;
+	}
+
 	// A date as "5 Mar 2024" in UTC (so it reads the same wherever the machine is). Takes epoch milliseconds, a date
 	// string or a Date; anything missing or unreadable gives ''.
 	api.formatUtcDate = function formatUtcDate(value) {
-		const readable = typeof value === 'number' || typeof value === 'string' || Object.prototype.toString.call(value) === '[object Date]';
-		const date = readable ? new Date(value) : null;
-		if (date === null || Number.isNaN(date.getTime())) return '';
+		const date = readDate(value);
+		if (date === null) return '';
 		return `${date.getUTCDate()} ${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+	};
+
+	// ---- card helpers --------------------------------------------------------------------------------------------------
+	// What the cards need from the file, with every address checked the same way (twimgUrl) before the page uses it.
+
+	const MEDIA_LAYOUTS = ['none', 'one', 'two', 'three', 'four']; // by number of items; more than four is 'rows'
+
+	// The id of a media item as a string: the export may carry a number. An item with no usable id gets its place in the post's
+	// media list, so it still has an id that is its own and never the text "undefined".
+	function mediaId(id, index) {
+		if (typeof id === 'string' && id !== '') return id;
+		if (typeof id === 'number' && Number.isFinite(id)) return String(id);
+		return String(index);
+	}
+
+	// The photos, videos and GIFs of a post, in their order, as [{ id, kind: 'photo'|'video'|'gif', url, poster }]. An item
+	// whose address is not an https address on twimg.com is left out, so the page makes no request for it. `poster` is a video's
+	// thumbnail when that is on twimg.com too, else null (a photo or GIF has none). Anything that is not a post with a media
+	// list gives [].
+	api.mediaItems = function mediaItems(post) {
+		const items = [];
+		if (!isObject(post)) return items;
+		asArray(post.media).forEach((entry, index) => {
+			if (!isObject(entry) || typeof entry.type !== 'string') return;
+			const kind = entry.type.toLowerCase();
+			if (!MEDIA_KINDS.includes(kind)) return;
+			const url = twimgUrl(entry.url);
+			if (url === null) return;
+			items.push({ id: mediaId(entry.id, index), kind, url, poster: kind === 'video' ? twimgUrl(entry.thumbnailUrl) : null });
+		});
+		return items;
+	};
+
+	// How X lays out a post's pictures: 'none' (0), 'one', 'two', 'three', 'four', and 'rows' for more than four. A count that is
+	// not a finite number of at least 1 gives 'none'.
+	api.mediaLayout = function mediaLayout(count) {
+		if (typeof count !== 'number' || !Number.isFinite(count) || count < 1) return 'none';
+		const items = Math.floor(count);
+		return items < MEDIA_LAYOUTS.length ? MEDIA_LAYOUTS[items] : 'rows';
+	};
+
+	// The photo address asking X for a size ('small' or 'medium'): "name=<size>" takes the place of any "name" in the query and
+	// is otherwise added at its end; the rest of the address is kept. An address that is not an https address on twimg.com, or a
+	// size that is neither, is given back as it came.
+	api.sizedPhotoUrl = function sizedPhotoUrl(url, size) {
+		if ((size !== 'small' && size !== 'medium') || twimgUrl(url) === null) return url;
+		const parsed = new URL(url);
+		const wanted = `name=${size}`;
+		const parts = [];
+		let placed = false;
+		for (const part of parsed.search === '' ? [] : parsed.search.slice(1).split('&')) {
+			if (part !== 'name' && !part.startsWith('name=')) parts.push(part);
+			else if (!placed) {
+				parts.push(wanted);
+				placed = true;
+			}
+		}
+		if (!placed) parts.push(wanted);
+		parsed.search = parts.join('&');
+		return parsed.href;
+	};
+
+	// The profile picture at 400x400 instead of X's small default: avatarUrl's rule first, then "_normal." at the end of the
+	// path becomes "_400x400." (an address without it is given as it is). null when the address is not allowed.
+	api.largeAvatarUrl = function largeAvatarUrl(value) {
+		const url = twimgUrl(value);
+		if (url === null) return null;
+		const found = url.search(/[?#]/);
+		const pathEnd = found === -1 ? url.length : found;
+		return url.slice(0, pathEnd).replace(/_normal(\.[A-Za-z0-9]+)$/, '_400x400$1') + url.slice(pathEnd);
+	};
+
+	const HANDLE = /^[A-Za-z0-9_]{1,15}$/; // what X allows in a handle
+
+	// https://x.com/<handle> for a handle of 1 to 15 letters, digits and underscores, else null: a handle from the file never
+	// reaches a link unless it is one.
+	api.profileUrl = function profileUrl(handle) {
+		return typeof handle === 'string' && HANDLE.test(handle) ? `https://x.com/${handle}` : null;
+	};
+
+	// A post's date the way X writes it, in UTC: "Dec 14" in the current year, "Dec 14, 2023" in any other. `nowYear` is the
+	// year that counts as current (default: this one, in UTC). Takes what formatUtcDate takes; '' when it is not a date.
+	api.formatCardDate = function formatCardDate(value, nowYear) {
+		const date = readDate(value);
+		if (date === null) return '';
+		const current = Number.isFinite(nowYear) ? nowYear : new Date().getUTCFullYear();
+		const day = `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`;
+		return date.getUTCFullYear() === current ? day : `${day}, ${date.getUTCFullYear()}`;
+	};
+
+	const COUNT_UNITS = [
+		{ size: 1e3, suffix: 'K' },
+		{ size: 1e6, suffix: 'M' },
+		{ size: 1e9, suffix: 'B' },
+	];
+
+	// A count the way X writes it: nothing for a missing, non-numeric, zero or negative one (and for a fraction under 1); the
+	// whole number below 1,000; from there one decimal with a ".0" dropped and K, M or B ("1.2K", "48.2K", "210K", "2.5M").
+	// Rounding that reaches 1000 of a unit is written in the next one ("999950" is "1M", not "1000K").
+	api.formatCount = function formatCount(value) {
+		const count = finiteNumber(value) === null ? 0 : Math.floor(value);
+		if (count < 1) return '';
+		if (count < COUNT_UNITS[0].size) return String(count);
+		let unit = COUNT_UNITS.length - 1;
+		while (count < COUNT_UNITS[unit].size) unit -= 1;
+		let tenths = Math.round(count / (COUNT_UNITS[unit].size / 10)); // in tenths of the unit, so no floating-point decimals
+		if (tenths >= 10000 && unit < COUNT_UNITS.length - 1) {
+			unit += 1;
+			tenths = Math.round(count / (COUNT_UNITS[unit].size / 10));
+		}
+		const decimal = tenths % 10;
+		return `${Math.floor(tenths / 10)}${decimal === 0 ? '' : `.${decimal}`}${COUNT_UNITS[unit].suffix}`;
 	};
 
 	const TRAILING_PUNCTUATION = '.,;:!?]}'; // always left outside a link; ')' is handled separately, see trimAddress
