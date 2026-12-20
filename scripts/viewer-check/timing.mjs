@@ -136,7 +136,7 @@ export function scrollToEnd(page) {
 
 // Asks for the next batch with the page's own button, over and over, and returns for each the ms until the handler returned and
 // until the page was laid out. With `atEnd` the page is scrolled to the end of the list first, so the rows of the batch land near
-// the screen and their six-line clamps are measured as part of the handler (the rows far from the screen are left for later, and
+// the screen and their eight-line clamps are measured as part of the handler (the rows far from the screen are left for later, and
 // content-visibility keeps them out of layout). Without it the page stays at the top and the batch is only built and added.
 // All of it runs in one task, so the observers cannot add batches of their own meanwhile.
 export function batchCosts(page, { atEnd = false } = {}) {

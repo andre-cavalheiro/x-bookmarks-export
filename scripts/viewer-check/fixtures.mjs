@@ -83,8 +83,8 @@ export function authorSortExport() {
 	};
 }
 
-// Posts for the six-line clamp: a long post whose only "zebrafinch" is at its very end (and "aardvark" in its first line),
-// a Japanese post that fills more than six lines in a 320px column but fewer on a wide screen, and one that never does.
+// Posts for the eight-line clamp: a long post whose only "zebrafinch" is at its very end (and "aardvark" in its first line),
+// a Japanese post that fills more than eight lines in a 320px window but fewer on a wide screen, and one that never does.
 export const CLAMP_IDS = { long: 'c1', tallJapanese: 'c2', shortJapanese: 'c3' };
 function clampExport() {
 	const by = { userName: 'clampy', fullName: 'Clamp Person' };
@@ -136,7 +136,7 @@ function folderGapExport() {
 	};
 }
 
-// Sixty posts with one long post far down the list (its row starts beyond four screens), so its six-line clamp is measured only
+// Sixty posts with one long post far down the list (its row starts beyond four screens), so its eight-line clamp is measured only
 // when the list is scrolled to it; and a file of two short posts, one of which is very wide letters, for text at a large size.
 export const CLAMP_FAR_ID = 'far-long';
 function clampFarExport() {
