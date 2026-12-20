@@ -934,10 +934,16 @@ a.post-date:hover {
 	line-height: 1.25rem;
 }
 
+/* Equal shares (the bookmark at the end takes only its own width), so the icons line up from card to card. */
 .action {
+	flex: 1 1 0;
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
+}
+
+.action:last-child {
+	flex: none;
 }
 
 .icon {
