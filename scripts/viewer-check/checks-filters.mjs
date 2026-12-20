@@ -121,7 +121,7 @@ export function filterChecks(check) {
 		let at = await caret();
 		assert(at.active === 'search' && at.value === 'cafe' && at.start === 4 && at.end === 4, `after typing: ${JSON.stringify(at)}`);
 
-		const rows = await page.$$eval('#list .bookmark > .post-body > .post-text', (nodes) => nodes.map((node) => ({ id: node.closest('.bookmark').dataset.id, text: node.textContent, marks: [...node.querySelectorAll('mark')].map((mark) => ({ text: mark.textContent, children: mark.childElementCount })) })));
+		const rows = await page.$$eval('#list .bookmark > .card > .card-main > .post-body > .post-text', (nodes) => nodes.map((node) => ({ id: node.closest('.bookmark').dataset.id, text: node.textContent, marks: [...node.querySelectorAll('mark')].map((mark) => ({ text: mark.textContent, children: mark.childElementCount })) })));
 		const source = new Map(BIG_DATA.items.map((item) => [String(item.id), item.x.text]));
 		assert(rows.length === 100, `expected 100 rows, got ${rows.length}`);
 		let withMarks = 0;
@@ -152,7 +152,7 @@ export function filterChecks(check) {
 			assert(JSON.stringify(ids) === JSON.stringify(wantIds), `searching "${query}" shows ${JSON.stringify(ids)}, expected ${JSON.stringify(wantIds)}`);
 		};
 		const shape = (id) =>
-			page.locator(`${ROWS}[data-id="${id}"] > .post-body > .post-text`).evaluate((paragraph) => {
+			page.locator(`${ROWS}[data-id="${id}"] > .card > .card-main > .post-body > .post-text`).evaluate((paragraph) => {
 				const describe = (node) => (node.nodeType === 3 ? { text: node.textContent } : { tag: node.tagName, href: node.getAttribute('href'), kids: [...node.childNodes].map(describe) });
 				return { text: paragraph.textContent, nodes: [...paragraph.childNodes].map(describe) };
 			});
@@ -169,9 +169,9 @@ export function filterChecks(check) {
 
 		await search('cafe', ['l1', 'l3', 'l5']);
 		const l3 = await page.locator(`${ROWS}[data-id="l3"]`).evaluate((row) => ({
-			post: [...row.querySelectorAll(':scope > .post-body mark')].map((mark) => mark.textContent),
+			post: [...row.querySelectorAll(':scope > .card > .card-main > .post-body mark')].map((mark) => mark.textContent),
 			quoted: [...row.querySelectorAll('.quoted mark')].map((mark) => mark.textContent),
-			author: [...row.querySelectorAll('.byline .author-name mark')].map((mark) => mark.textContent),
+			author: [...row.querySelectorAll('.card-head .author-name mark')].map((mark) => mark.textContent),
 		}));
 		assert(JSON.stringify(l3) === JSON.stringify({ post: ['Café', 'CAFÉ'], quoted: ['CAFÉ'], author: ['Café'] }), `l3 highlights: ${JSON.stringify(l3)}`);
 		const l5 = await shape('l5');
