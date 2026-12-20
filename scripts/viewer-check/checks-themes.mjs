@@ -99,6 +99,7 @@ const VIEWER_COLOURS = [
 	['theme label', '#theme-bar label'],
 	['theme control', '#theme'],
 	['group-by control', '#group-by'],
+	['date field', '#date-from'],
 ];
 
 // [what, selector]: the line that makes a control out against the page (3:1), worked out from its border.
@@ -106,6 +107,7 @@ const VIEWER_OUTLINES = [
 	['theme control', '#theme'],
 	['group-by control', '#group-by'],
 	['search field', '#search'],
+	['date field', '#date-from'],
 	['button', '#open-another'],
 ];
 
@@ -129,7 +131,10 @@ const CHOOSER_OUTLINES = [
 ];
 
 // What the page is showing now, once per theme in `settings`: the contrast of the text of each of `colours` and the outline of
-// each of `outlines`. Resolves to the list of problems.
+// each of `outlines`. Two kinds are measured wherever they are, so a new one cannot be missed: every placeholder of a field
+// that shows one (the browser's own grey is a different grey in each theme), and every highlighted word in the list, grouped
+// by what it is inside of (a handle is --muted text, which is not 4.5:1 on the highlight in the dark themes; names and posts
+// are ink). Resolves to the list of problems.
 async function measureContrast(page, settings, colours, outlines) {
 	const failures = [];
 	for (const [theme, setting] of settings) {
@@ -151,7 +156,25 @@ async function measureContrast(page, settings, colours, outlines) {
 					const behind = m.background(node.parentElement);
 					return { what: `${what} outline`, ratio: color[3] === 1 && parseFloat(style.borderTopWidth) > 0 ? m.ratio(color, behind) : 0, least: 3 };
 				});
-				return [...text, ...outline];
+				const placeholders = [...document.querySelectorAll('input[placeholder], textarea[placeholder]')]
+					.filter((node) => node.value === '')
+					.map((node) => {
+						const pseudo = getComputedStyle(node, '::placeholder');
+						const color = m.rgba(pseudo.color);
+						const behind = m.background(node);
+						const alpha = color[3] * Number(pseudo.opacity); // some browsers draw their placeholder faded
+						const shown = [0, 1, 2].map((i) => color[i] * alpha + behind[i] * (1 - alpha)).concat(1);
+						return { what: `placeholder of ${m.describe(node)}`, ratio: m.ratio(shown, behind), least: 4.5 };
+					});
+				const worst = new Map(); // what a highlighted word is inside of -> its lowest ratio
+				for (const node of document.querySelectorAll('#list mark')) {
+					const parent = node.parentElement;
+					const inside = `${parent.tagName.toLowerCase()}${parent.className ? '.' + parent.className.trim().split(/\s+/).join('.') : ''}${parent.closest('.quoted') ? ' in a quoted post' : ''}`;
+					const { ratio } = m.textContrast(node);
+					worst.set(inside, Math.min(worst.get(inside) ?? Infinity, ratio));
+				}
+				const marks = [...worst].map(([inside, ratio]) => ({ what: `highlighted word in ${inside}`, ratio, least: 4.5 }));
+				return [...text, ...outline, ...placeholders, ...marks];
 			},
 			[colours, outlines],
 		);
@@ -159,6 +182,36 @@ async function measureContrast(page, settings, colours, outlines) {
 			if (result.missing) failures.push(`${theme}: nothing matches ${result.missing} (${result.what})`);
 			else if (result.ratio < result.least) failures.push(`${theme}: ${result.what} is ${result.ratio.toFixed(2)}:1, needs ${result.least}:1`);
 		}
+	}
+	return failures;
+}
+
+// Every piece of text the page is showing now (each element that holds text of its own, once), in each of `settings`: 4.5:1, or
+// 3:1 for large text and for the dimmed options with no results; a disabled control is left out, as WCAG does. Where the tables
+// above name the parts a person would think of, this finds the ones nobody did (text on a tint, in a state, in a new place).
+async function sweepText(page, settings) {
+	const failures = [];
+	for (const [theme, setting] of settings) {
+		await setBoth(page, setting);
+		const found = await page.evaluate(() => {
+			const m = window.__measure;
+			const bad = [];
+			const seen = new Set();
+			const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+			for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+				const node = text.parentElement;
+				if (text.data.trim() === '' || seen.has(node) || ['SCRIPT', 'STYLE', 'OPTION'].includes(node.tagName)) continue;
+				seen.add(node);
+				if (!node.checkVisibility({ visibilityProperty: true }) || node.closest('.visually-hidden, :disabled')) continue;
+				const { ratio, large } = m.textContrast(node);
+				const least = large || node.closest('.is-empty') ? 3 : 4.5;
+				const what = node.tagName === 'MARK' ? `a highlighted word in ${m.describe(node.parentElement).replace(/ ".*$/, '')}` : m.describe(node); // a match is told by what it is in, once
+				if (ratio < least) bad.push(`${what} is ${ratio.toFixed(2)}:1, needs ${least}:1`);
+			}
+			return { count: seen.size, bad: [...new Set(bad)] };
+		});
+		if (found.count < 5) failures.push(`${theme}: only ${found.count} texts were looked at`);
+		for (const line of found.bad) failures.push(`${theme}: ${line}`);
 	}
 	return failures;
 }
@@ -402,7 +455,40 @@ export function themeChecks(check) {
 		await page.evaluate(() => {
 			for (const node of document.querySelectorAll('#list .text-toggle')) node.hidden = false; // measured even when not needed here
 		});
+		assert((await page.getAttribute('#author-find', 'placeholder')) !== null, 'the author finder has no placeholder, so none is measured here');
 		const failures = await measureContrast(page, SETTINGS, [...VIEWER_COLOURS, ['primary button (text on fill)', '#choose-file'], ['"Example data" badge', '#example-label'], ['partial-export banner', '#partial-banner'], ['file message', '#load-message']], VIEWER_OUTLINES);
+		// A search that hits an author's name and handle: a handle is --muted text, so its highlighted word is the pair to look at.
+		await page.fill('#search', 'mara');
+		await page.waitForFunction(() => document.querySelector('#list .handle mark') !== null && document.querySelector('#list .author-name mark') !== null, null, { timeout: 5000 });
+		const names = await measureContrast(page, SETTINGS, [['highlighted word in a handle', '#list .handle mark'], ['highlighted word in an author name', '#list .author-name mark']], []);
+		const all = failures.concat(names);
+		assert(all.length === 0, `${all.length} problems: ${all.slice(0, 12).join('; ')}`);
+	});
+
+	check('themes: every visible text on the chooser and on the example, with a search that marks names, handles, posts, quotes and links, is 4.5:1 in every theme (dimmed options 3:1)', async ({ page, files }) => {
+		await chooseFile(page, files.notExport); // a message under the drop zone
+		await waitForMessage(page);
+		await installMeasure(page);
+		await page.evaluate(() => {
+			document.getElementById('saved-file').hidden = false; // shown only when a file is kept; looked at here all the same
+		});
+		let failures = (await sweepText(page, SETTINGS)).map((line) => `chooser: ${line}`);
+		await page.evaluate(() => document.getElementById('drop-zone').classList.add('dragging'));
+		failures = failures.concat((await sweepText(page, SETTINGS)).map((line) => `chooser, dragging: ${line}`));
+		await openExample(page);
+		failures = failures.concat((await sweepText(page, SETTINGS)).map((line) => `example: ${line}`));
+		for (const search of ['e', 'mara']) {
+			await page.fill('#search', search);
+			await page.waitForFunction((word) => {
+				const marks = [...document.querySelectorAll('#list mark')];
+				return marks.length > 0 && marks.every((mark) => mark.textContent.toLowerCase().split(word).join('') === ''); // only this search's words are marked: the list was drawn again
+			}, search, { timeout: 5000 });
+			const contexts = await page.evaluate(() => Object.fromEntries(Object.entries({ handle: '.handle', name: '.author-name', post: '.bookmark > .post-body .post-text', quoted: '.quoted .post-text', link: 'a' }).map(([key, inside]) => [key, document.querySelector(`#list ${inside} mark`) !== null])));
+			const wanted = search === 'e' ? ['handle', 'name', 'post', 'quoted', 'link'] : ['handle', 'name'];
+			const missing = wanted.filter((key) => !contexts[key]);
+			assert(missing.length === 0, `the search "${search}" marks no word in: ${missing.join(', ')}, so those are not looked at`);
+			failures = failures.concat((await sweepText(page, SETTINGS)).map((line) => `example, search "${search}": ${line}`));
+		}
 		assert(failures.length === 0, `${failures.length} problems: ${failures.slice(0, 8).join('; ')}`);
 	});
 

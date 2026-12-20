@@ -130,10 +130,21 @@ img {
 }
 
 mark {
-	background: color-mix(in srgb, var(--accent) 22%, var(--paper)); /* a link inside a match keeps 4.5:1 in every theme */
+	background: color-mix(in srgb, var(--accent) 22%, var(--paper)); /* ink and a link (--accent-text) on it keep 4.5:1 in every theme */
 	color: inherit;
 	border-radius: 2px;
 	padding: 0 0.1em;
+}
+
+/* A match is the one place --muted text sits on a tint (the handle in a byline), and there it is under 4.5:1 in Dim and Lights Out. */
+.handle mark {
+	color: var(--ink);
+}
+
+/* A browser's own placeholder grey is the same in every theme, and only 3.6:1 on Dim. */
+::placeholder {
+	color: var(--muted);
+	opacity: 1; /* some browsers fade theirs */
 }
 
 :focus-visible {
