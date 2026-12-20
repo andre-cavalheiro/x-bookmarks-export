@@ -13,7 +13,7 @@ import { assert } from './expectations.mjs';
 import { ROWS, rowIds, chooseFile, waitForRows, waitForResultLine, optionRows } from './ui.mjs';
 
 const rowOf = (page, id) => page.locator(`#list .bookmark[data-id="${id}"]`);
-const bodyOf = (row) => row.locator(':scope > .post-body > .post-text');
+const bodyOf = (row) => row.locator(':scope > .card > .card-main > .post-body > .post-text');
 
 // Waits for the search to be applied (it waits for a pause in typing) and the matches to read as `wanted`.
 async function waitForMarks(page, selector, wanted, what) {
@@ -103,12 +103,12 @@ export function untrustedChecks(check) {
 		const marksIn = `#list .bookmark[data-id="${UNTRUSTED_IDS.entities}"]`;
 
 		await page.fill('#search', 'chips');
-		await waitForMarks(page, `${marksIn} > .post-body > .post-text mark`, ['chips'], 'searching "chips"');
+		await waitForMarks(page, `${marksIn} > .card > .card-main > .post-body > .post-text mark`, ['chips'], 'searching "chips"');
 		await waitForResultLine(page, 1, UNTRUSTED_COUNT);
 		assert((await post.textContent()) === UNTRUSTED_SHOWN, `marking changed the text to "${await post.textContent()}"`);
 
 		await page.fill('#search', 'fish & chips');
-		await waitForMarks(page, `${marksIn} > .post-body > .post-text mark`, ['Fish', '&', 'chips'], 'searching "fish & chips"');
+		await waitForMarks(page, `${marksIn} > .card > .card-main > .post-body > .post-text mark`, ['Fish', '&', 'chips'], 'searching "fish & chips"');
 		await waitForResultLine(page, 1, UNTRUSTED_COUNT);
 		assert((await post.textContent()) === UNTRUSTED_SHOWN, `marking changed the text to "${await post.textContent()}"`);
 
@@ -138,7 +138,7 @@ export function untrustedChecks(check) {
 		await page.fill('#search', '@mallory');
 		await waitForResultLine(page, 3, UNTRUSTED_COUNT);
 		assert(JSON.stringify(await rowIds(page)) === JSON.stringify([UNTRUSTED_IDS.phish, UNTRUSTED_IDS.lookalike, UNTRUSTED_IDS.noId]), 'the posts found are not the three by mallory');
-		assert((await page.locator('#list .handle mark').first().textContent()) === '@mallory', 'the handle in the byline is not marked');
+		assert((await page.locator('#list .handle mark').first().textContent()) === '@mallory', 'the handle in the card header is not marked');
 	});
 
 	// The example's own addresses are on example.com, not on X, so its "Open on X" links are the id-based ones (which also keep an
