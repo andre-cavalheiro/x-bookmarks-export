@@ -10,6 +10,7 @@
   "files": [
     "bin",
     "src",
+    "viewer",
     "README.md"
   ],
   "engines": {

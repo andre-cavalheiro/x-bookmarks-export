@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, stat, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { Rettiwt } from 'rettiwt-api';
 import { toApiKey } from '../src/credentials.js';
-import { run, VIEWER_URL } from '../src/cli.js';
+import { run } from '../src/cli.js';
+import { buildViewerHtml } from '../src/viewer-html.js';
 import { fakeX, rawTweet, LONG_TEXT } from '../test-helpers/fixtures.js';
 
 const failure = (status, message = `X said ${status}`) => Object.assign(new Error(message), { status });
@@ -16,14 +17,41 @@ const folders = [{ id: 'f1', name: 'Read later', tweetIds: ['1003'] }];
 const SECRET_COOKIES = 'auth_token=SECRETAUTH; ct0=SECRETCSRF; twid=u%3D42';
 const exists = (path) => access(path).then(() => true, () => false);
 
+const VIEWER_DIR = new URL('../viewer/', import.meta.url).pathname;
+const DATA_OPEN = '<script type="application/json" id="embedded-export">';
+
+/** The export inside a generated page, read the way a browser reads it: the text up to the first "</script". */
+function embeddedExport(html) {
+	const start = html.indexOf(DATA_OPEN);
+	assert.notEqual(start, -1, 'the page has an embedded export');
+	const from = start + DATA_OPEN.length;
+	return JSON.parse(html.slice(from, html.indexOf('</script', from)));
+}
+
+/** An opener that records what it was asked to open (and whether the page already existed by then). */
+function recordingOpener(behaviour = async () => {}) {
+	const calls = [];
+	return {
+		calls,
+		openBrowser: async (path) => {
+			calls.push({ path, existed: await exists(path) });
+			return behaviour(path);
+		},
+	};
+}
+
 /** Runs the CLI against a real Rettiwt whose network call is replaced by fakeX. */
-async function runCli(argv, { env = { API_KEY: SECRET_COOKIES }, x = fakeX({ tweets, bookmarkIds: ['1003', '1002', '1001'], folders }), getKey, details } = {}) {
+async function runCli(
+	argv,
+	{ env = { API_KEY: SECRET_COOKIES }, x = fakeX({ tweets, bookmarkIds: ['1003', '1002', '1001'], folders }), getKey, details, outName = 'bookmarks.json', prepare, ...deps } = {},
+) {
 	const dir = await mkdtemp(join(tmpdir(), 'x-bookmarks-export-'));
+	await prepare?.(dir);
 	const out = [];
 	const err = [];
 	const createdWith = [];
 	const result = await run({
-		argv: ['--delay', '0', '--out', join(dir, 'bookmarks.json'), ...argv],
+		argv: ['--delay', '0', '--out', join(dir, outName), ...argv],
 		env,
 		getKey,
 		stdout: { write: (text) => out.push(text) },
@@ -37,8 +65,34 @@ async function runCli(argv, { env = { API_KEY: SECRET_COOKIES }, x = fakeX({ twe
 		},
 		versions: { tool: '1.2.3', rettiwt: '7.2.0' },
 		exportOptions: { sleep: async () => {}, retryDelaysMs: [] },
+		...deps,
 	});
-	return { code: result, out: out.join(''), err: err.join(''), dir, file: join(dir, 'bookmarks.json'), partial: join(dir, 'bookmarks.partial.json'), createdWith, x };
+	return {
+		code: result,
+		out: out.join(''),
+		err: err.join(''),
+		dir,
+		file: join(dir, outName),
+		html: join(dir, 'bookmarks.html'),
+		partial: join(dir, 'bookmarks.partial.json'),
+		partialHtml: join(dir, 'bookmarks.partial.html'),
+		createdWith,
+		x,
+	};
+}
+
+/** The rate-limit failure that makes an export stop after its first page. */
+const rateLimited = () =>
+	fakeX({
+		tweets,
+		bookmarkIds: ['1003', '1002', '1001'],
+		failWhen: (resource, args) => (resource === 'USER_BOOKMARKS' && args.cursor ? failure(429, 'Rate limit exceeded') : undefined),
+	});
+
+/** Everything a run left in its folder, as text. */
+async function allFilesIn(dir) {
+	const names = await readdir(dir);
+	return Promise.all(names.map((name) => readFile(join(dir, name), 'utf8')));
 }
 
 test('writes everything to the file you name and exits cleanly', async () => {
@@ -87,13 +141,25 @@ test('explains the problem when the key is malformed', async () => {
 	assert.equal(x.requests.length, 0);
 });
 
-test('never prints the key or the cookies', async () => {
-	const { out, err, file } = await runCli([]);
-	const everything = out + err + (await readFile(file, 'utf8'));
+test('neither the output nor any file it writes, the page included, contains the key or the cookies', async () => {
+	const opener = recordingOpener();
+	const complete = await runCli(['--open'], { openBrowser: opener.openBrowser });
+	const partial = await runCli(['--open'], { x: rateLimited(), openBrowser: opener.openBrowser });
 
-	for (const secret of ['SECRETAUTH', 'SECRETCSRF', Buffer.from('auth_token=SECRETAUTH', 'utf8').toString('base64').slice(0, 20)]) {
-		assert.ok(!everything.includes(secret), `output contained ${secret}`);
+	// What the test passed in, taken apart: each cookie's value, the raw string, and the key Rettiwt is given.
+	const cookieValues = SECRET_COOKIES.split(';').map((cookie) => cookie.trim().split('=').slice(1).join('='));
+	const key = toApiKey(SECRET_COOKIES);
+	const secrets = [SECRET_COOKIES, ...cookieValues, key, key.slice(0, 20)];
+	assert.deepEqual(cookieValues, ['SECRETAUTH', 'SECRETCSRF', 'u%3D42'], 'the test knows what the secrets are');
+
+	for (const run of [complete, partial]) {
+		assert.equal(run.createdWith[0], key);
+		const everything = [run.out, run.err, ...(await allFilesIn(run.dir))].join('\n');
+		for (const secret of secrets) assert.ok(!everything.includes(secret), `output or a file contained ${secret}`);
 	}
+	assert.ok((await readFile(complete.html, 'utf8')).includes(DATA_OPEN), 'the page was checked, and it has the data in it');
+	assert.ok((await readFile(partial.partialHtml, 'utf8')).includes(DATA_OPEN), 'the partial page was checked too');
+	for (const call of opener.calls) for (const secret of secrets) assert.ok(!call.path.includes(secret));
 });
 
 test('stops with a clear message when X rejects the login', async () => {
@@ -121,13 +187,7 @@ test('carries on, with a warning, when the login check fails for some other reas
 });
 
 test('saves a separate partial file, and fails, when the export could not be finished', async () => {
-	const x = fakeX({
-		tweets,
-		bookmarkIds: ['1003', '1002', '1001'],
-		failWhen: (resource, args) => (resource === 'USER_BOOKMARKS' && args.cursor ? failure(429, 'Rate limit exceeded') : undefined),
-	});
-
-	const { code, file, partial, err } = await runCli([], { x });
+	const { code, file, partial, err } = await runCli([], { x: rateLimited() });
 
 	assert.equal(code, 1);
 	assert.equal(await exists(file), false, 'must not leave something that looks like a finished export');
@@ -185,65 +245,213 @@ test('prints help', async () => {
 	assert.match(out, /API_KEY/);
 });
 
-test('help mentions the viewer and where to find it', async () => {
+test('help mentions --open and the one-click page, and no longer sends you to an artifact', async () => {
 	const { out } = await runCli(['--help']);
 
-	assert.match(out, /viewer/i);
-	assert.ok(out.includes(VIEWER_URL), out);
+	assert.match(out, /--open/);
+	assert.match(out, /bookmarks\.html/);
+	assert.match(out, /partial\.html/);
+	assert.doesNotMatch(out, /claude\.ai/);
+	assert.doesNotMatch(out, /Drop /);
 });
 
-test('the viewer link is a plain https address', () => {
-	assert.match(VIEWER_URL, /^https:\/\/[^\s]+$/);
-});
-
-test('every viewer link in the README is the VIEWER_URL the tool prints', async () => {
-	const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-	const found = readme.match(/https?:\/\/claude\.ai\/artifact\/[^\s<>)"'`]+/g) ?? [];
-
-	assert.ok(found.length > 0, 'the README has no viewer link, so this check would prove nothing');
-	assert.deepEqual(found.filter((url) => url !== VIEWER_URL), [], 'change the README links together with VIEWER_URL in src/cli.js');
-});
-
-test('after a complete export, points to the viewer and says the file is not uploaded', async () => {
-	const { code, out, file } = await runCli([]);
+test('a complete export also writes bookmarks.html next to the JSON, with that same export inside', async () => {
+	const { code, out, err, file, html, dir } = await runCli([]);
 
 	assert.equal(code, 0);
+	assert.deepEqual((await readdir(dir)).sort(), ['bookmarks.html', 'bookmarks.json']);
+	const exportText = await readFile(file, 'utf8');
+	const page = await readFile(html, 'utf8');
+	assert.deepEqual(embeddedExport(page), JSON.parse(exportText));
+	assert.equal(embeddedExport(page).bookmarks[0].fullText, LONG_TEXT);
+	assert.equal(page, buildViewerHtml({ viewerDir: VIEWER_DIR, exportText }), 'the page is the viewer, built from the saved JSON text');
+
 	const lines = out.split('\n');
 	const saved = lines.findIndex((line) => line.startsWith('Saved '));
 	assert.notEqual(saved, -1, out);
-	assert.equal(lines[saved + 1], `View your bookmarks: ${VIEWER_URL}`);
-	assert.equal(lines[saved + 2], `Drop ${file} on that page. It is read in your browser and never uploaded.`);
-});
-
-test('does not point to the viewer after a partial export', async () => {
-	const x = fakeX({
-		tweets,
-		bookmarkIds: ['1003', '1002', '1001'],
-		failWhen: (resource, args) => (resource === 'USER_BOOKMARKS' && args.cursor ? failure(429, 'Rate limit exceeded') : undefined),
-	});
-
-	const { code, out, err } = await runCli([], { x });
-
-	assert.equal(code, 1);
+	assert.equal(lines[saved], `Saved 3 bookmarks and 1 folder to ${file}.`);
+	assert.equal(lines[saved + 1], `Open your bookmarks: ${resolve(html)}`);
 	for (const text of [out, err]) {
+		assert.doesNotMatch(text, /claude\.ai/);
 		assert.doesNotMatch(text, /View your bookmarks/);
 		assert.doesNotMatch(text, /Drop /);
-		assert.ok(!text.includes(VIEWER_URL), text);
+	}
+	assert.equal(err, '');
+});
+
+test('the page keeps hostile text in the export as plain text inside the data', async () => {
+	const hostile = '</script><!-- \u2028 <img src=x onerror=alert(1)>';
+	const x = fakeX({ tweets: [rawTweet({ id: '1001', longText: hostile })], bookmarkIds: ['1001'], folders: [] });
+
+	const { file, html } = await runCli([], { x });
+
+	const page = await readFile(html, 'utf8');
+	assert.equal(embeddedExport(page).bookmarks[0].fullText, hostile);
+	assert.deepEqual(embeddedExport(page), JSON.parse(await readFile(file, 'utf8')));
+	const data = page.slice(page.indexOf(DATA_OPEN) + DATA_OPEN.length).split('</script')[0];
+	assert.ok(!data.includes('<') && !data.includes('\u2028'), 'no "<" and no raw U+2028 inside the data script');
+});
+
+test('the page is named after --out: .json becomes .html in any case, anything else gets .html added', async () => {
+	for (const [outName, pageName] of [
+		['mine.json', 'mine.html'],
+		['Mine.JSON', 'Mine.html'],
+		['mine', 'mine.html'],
+		['mine.data', 'mine.data.html'],
+		['my.json.backup', 'my.json.backup.html'],
+	]) {
+		const { code, dir } = await runCli([], { outName });
+
+		assert.equal(code, 0, outName);
+		assert.deepEqual((await readdir(dir)).sort(), [outName, pageName].sort(), outName);
 	}
 });
 
-test('does not point to the viewer when there is no export at all', async () => {
-	const rejected = await runCli([], { details: async () => { throw failure(401); } });
-	const noKey = await runCli([], { env: {} });
-	const badOption = await runCli(['--page-size', '0']);
+test('a partial export writes bookmarks.partial.html, never bookmarks.html, and says the preview is partial', async () => {
+	const { code, out, err, file, html, partial, partialHtml, dir } = await runCli([], { x: rateLimited() });
 
-	for (const { code, out, err } of [rejected, noKey, badOption]) {
+	assert.equal(code, 1);
+	assert.deepEqual((await readdir(dir)).sort(), ['bookmarks.partial.html', 'bookmarks.partial.json']);
+	assert.equal(await exists(html), false, 'must not leave a page that looks like a finished export');
+	assert.equal(await exists(file), false);
+	const savedPartial = JSON.parse(await readFile(partial, 'utf8'));
+	assert.equal(savedPartial.complete, false);
+	assert.deepEqual(embeddedExport(await readFile(partialHtml, 'utf8')), savedPartial);
+
+	// One line is about the preview page, and it says "partial" in words (not only through the file name).
+	const line = err.split('\n').find((text) => text.includes(partialHtml));
+	assert.ok(line, `no line about ${partialHtml} in: ${err}`);
+	assert.match(line.replace(partialHtml, ''), /partial/i);
+	assert.match(err, /Rate limit exceeded/);
+	assert.doesNotMatch(out + err, /Open your bookmarks/);
+	assert.doesNotMatch(out + err, /claude\.ai/);
+});
+
+test('when the page cannot be written, warns, still exits 0 and keeps the JSON', async () => {
+	const opener = recordingOpener();
+	const { code, out, err, file, html, dir } = await runCli(['--open'], {
+		prepare: (dir) => mkdir(join(dir, 'bookmarks.html')),
+		openBrowser: opener.openBrowser,
+	});
+
+	assert.equal(code, 0);
+	assert.match(out, /^Warning: could not write .*bookmarks\.html/m);
+	assert.ok(out.includes(html), 'the warning names the path');
+	assert.doesNotMatch(out, /Open your bookmarks/);
+	assert.equal(err, '');
+	assert.equal(JSON.parse(await readFile(file, 'utf8')).complete, true);
+	assert.match(out, /Saved 3 bookmarks and 1 folder/);
+	assert.ok((await stat(html)).isDirectory(), 'what was in the way is untouched');
+	assert.deepEqual((await readdir(dir)).sort(), ['bookmarks.html', 'bookmarks.json'], 'no temporary file is left behind');
+	assert.deepEqual(opener.calls, [], 'nothing to open, so the browser is not started');
+});
+
+test('when the page cannot be written for a partial export, warns and still exits 1 with the partial JSON saved', async () => {
+	const { code, out, err, partial } = await runCli([], {
+		x: rateLimited(),
+		prepare: (dir) => mkdir(join(dir, 'bookmarks.partial.html')),
+	});
+
+	assert.equal(code, 1);
+	assert.match(out, /^Warning: could not write .*bookmarks\.partial\.html/m);
+	assert.equal(JSON.parse(await readFile(partial, 'utf8')).complete, false);
+	assert.match(err, /Rate limit exceeded/);
+});
+
+test('when the viewer files cannot be read, warns and still exits 0 with the JSON saved', async () => {
+	const { code, out, file, html } = await runCli([], { viewerDir: join(tmpdir(), 'x-bookmarks-export-no-such-viewer') });
+
+	assert.equal(code, 0);
+	assert.match(out, /^Warning: could not write .*bookmarks\.html/m);
+	assert.equal(JSON.parse(await readFile(file, 'utf8')).complete, true);
+	assert.equal(await exists(html), false);
+});
+
+test('--open opens the saved page once, by its absolute path, after it exists', async () => {
+	const opener = recordingOpener();
+	const { code, out, html, dir } = await runCli(['--open'], { openBrowser: opener.openBrowser });
+
+	assert.equal(code, 0);
+	assert.deepEqual(opener.calls, [{ path: resolve(html), existed: true }]);
+	assert.ok(out.includes(`Open your bookmarks: ${resolve(html)}`));
+	assert.doesNotMatch(out, /open it yourself/);
+	assert.deepEqual((await readdir(dir)).sort(), ['bookmarks.html', 'bookmarks.json']);
+});
+
+test('--open hands over an absolute path even when --out is relative', async () => {
+	const opener = recordingOpener();
+	const target = join(await mkdtemp(join(tmpdir(), 'x-bookmarks-export-')), 'relative.json');
+	const relativeTarget = relative(process.cwd(), target);
+	assert.notEqual(relativeTarget, target, 'the test really uses a relative path');
+
+	const { code, out } = await runCli(['--open', '--out', relativeTarget], { openBrowser: opener.openBrowser });
+
+	assert.equal(code, 0);
+	const page = target.replace(/\.json$/, '.html');
+	assert.deepEqual(opener.calls.map((call) => call.path), [page]);
+	assert.ok(out.includes(`Open your bookmarks: ${page}`));
+	assert.ok(out.includes(`to ${relativeTarget}.`), 'the Saved line still shows the path as given');
+	assert.equal(await exists(page), true);
+});
+
+test('without --open the browser is not started', async () => {
+	const opener = recordingOpener();
+	const { code } = await runCli([], { openBrowser: opener.openBrowser });
+
+	assert.equal(code, 0);
+	assert.deepEqual(opener.calls, []);
+});
+
+test('if the browser cannot be started, says where the page is and to open it yourself, and still exits 0', async () => {
+	for (const behaviour of [
+		async () => { throw new Error('spawn xdg-open ENOENT'); },
+		() => { throw new Error('thrown at once'); },
+	]) {
+		const opener = recordingOpener(behaviour);
+		const { code, out, html } = await runCli(['--open'], { openBrowser: opener.openBrowser });
+
+		assert.equal(code, 0);
+		assert.equal(opener.calls.length, 1);
+		const line = out.split('\n').find((text) => /open it yourself/i.test(text));
+		assert.ok(line, out);
+		assert.ok(line.includes(resolve(html)), line);
+		assert.match(out, /ENOENT|thrown at once/, 'and why');
+	}
+});
+
+test('--open without a way to open a browser behaves like one that failed, and never starts anything', async () => {
+	const { code, out, html } = await runCli(['--open']);
+
+	assert.equal(code, 0);
+	const line = out.split('\n').find((text) => /open it yourself/i.test(text));
+	assert.ok(line, out);
+	assert.ok(line.includes(resolve(html)), line);
+	assert.equal(await exists(html), true);
+});
+
+test('with a partial export --open still opens the (partial) page that was written', async () => {
+	const opener = recordingOpener();
+	const { code, partialHtml } = await runCli(['--open'], { x: rateLimited(), openBrowser: opener.openBrowser });
+
+	assert.equal(code, 1);
+	assert.deepEqual(opener.calls, [{ path: resolve(partialHtml), existed: true }]);
+});
+
+test('no page, and no browser, when there is no export at all', async () => {
+	const opener = recordingOpener();
+	const rejected = await runCli(['--open'], { details: async () => { throw failure(401); }, openBrowser: opener.openBrowser });
+	const noKey = await runCli(['--open'], { env: {}, openBrowser: opener.openBrowser });
+	const badOption = await runCli(['--open', '--page-size', '0'], { openBrowser: opener.openBrowser });
+
+	for (const { code, out, err, dir } of [rejected, noKey, badOption]) {
 		assert.notEqual(code, 0);
 		for (const text of [out, err]) {
-			assert.doesNotMatch(text, /View your bookmarks/);
-			assert.ok(!text.includes(VIEWER_URL), text);
+			assert.doesNotMatch(text, /Open your bookmarks/);
+			assert.doesNotMatch(text, /claude\.ai/);
 		}
+		assert.deepEqual(await readdir(dir), [], 'nothing was written');
 	}
+	assert.deepEqual(opener.calls, []);
 });
 
 test('complains about options it does not know', async () => {
