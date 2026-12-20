@@ -533,7 +533,7 @@
 	const SVG_NS = 'http://www.w3.org/2000/svg';
 
 	// A decorative icon drawn for this page on a 24x24 grid: hidden from screen readers (the words next to it say what it is).
-	// Made once; each card gets a clone (cloneNode is far cheaper than building the paths again for every row).
+	// Made once; each card gets a clone (cloneNode is far cheaper than building the paths again for every card).
 	function makeIcon(className, ...paths) {
 		const svg = document.createElementNS(SVG_NS, 'svg');
 		svg.setAttribute('class', className);
@@ -693,8 +693,8 @@
 	}
 
 	// The post text, clamped to eight lines (styles.css), with a "Show more" toggle that stays hidden until measureClamps finds the
-	// text really overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters, the width
-	// of the column and the size of the text, so no length can say a text fits.
+	// text really overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters,
+	// the width of the column and the size of the text, so no length can say a text fits.
 	function renderText(text, className) {
 		const body = el('div', className);
 		const paragraph = el('p', 'post-text');

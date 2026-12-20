@@ -135,7 +135,7 @@ mark {
 	padding: 0 0.1em;
 }
 
-/* A match is the one place --muted text sits on a tint (the handle in a byline), and there it is under 4.5:1 in Dim and Lights Out. */
+/* A match is the one place --muted text sits on a tint (the handle in a card header), and there it is under 4.5:1 in Dim and Lights Out. */
 .handle mark {
 	color: var(--ink);
 }
