@@ -1,0 +1,1256 @@
+// The viewer's DOM layer: loading a file, the header, the filter panel and the bookmark list. All the data work is
+// done by BookmarkLogic (logic.js); this file only turns its results into elements. Nothing from a file or from the
+// example data is ever put on the page as markup: text goes in with textContent or text nodes (search matches are
+// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text and
+// the "Open on X" address from BookmarkLogic.openOnXUrl, which only ever points at x.com or twitter.com. The only network
+// the page causes is picture loads, and only from the hosts BookmarkLogic.avatarUrl allows.
+(function () {
+	'use strict';
+
+	const L = globalThis.BookmarkLogic;
+	const Store = globalThis.BookmarkStore; // undefined when store.js did not load: then there is nothing to keep a file in
+	const BATCH_SIZE = 100; // rows added to the list at a time
+	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
+	const LIST_END_REACH = 600; // the next batch is loaded when the end of the list is within this many pixels of the screen
+	const CLAMP_REACH = '100% 0px 300% 0px'; // rows within a screen above or three below get their clamp measured
+	const RESIZE_DELAY_MS = 150; // how long the list's width must stay put before the clamps are measured again
+	const NARROW = window.matchMedia('(max-width: 880px)'); // as in styles.css: the filter panel folds behind "Filters"
+	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
+	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
+	const NUMBER = new Intl.NumberFormat('en');
+	const GROUP_LABELS = { none: 'None', folder: 'Folder', author: 'Author', month: 'Month', language: 'Language', domain: 'Link domain' };
+	const SORT_LABELS = { bookmarked: 'Bookmarked', date: 'Post date', likes: 'Likes', views: 'Views', author: 'Author' };
+	// The direction button's text for each sort: [the sort's own direction, reversed].
+	const NEWEST_FIRST = ['Newest first', 'Oldest first'];
+	const MOST_FIRST = ['Most first', 'Fewest first'];
+	const DIRECTION_LABELS = { bookmarked: NEWEST_FIRST, date: NEWEST_FIRST, likes: MOST_FIRST, views: MOST_FIRST, author: ['A to Z', 'Z to A'] };
+
+	// How the list is arranged when a file is shown: in the order bookmarked, not grouped, no group closed.
+	function defaultArrangement() {
+		return {
+			sort: { key: 'bookmarked', reversed: false },
+			group: 'none', // one of GROUP_KEYS
+			collapsed: new Set(), // keys of the groups the user closed, for the grouping now selected
+		};
+	}
+
+	const state = {
+		data: null, // the loaded export, from BookmarkLogic.loadExport
+		isExample: false,
+		folderNames: new Map(), // folder id (string) -> name
+		filters: L.emptyFilters(), // the one source of truth for the panel, the chips and the list
+		words: [], // the search words of the filters, for highlighting
+		filtered: [], // the items that pass the filters
+		facets: null, // facetCounts for the filters: what each option would give
+		chips: [], // one per active filter value: { group, value, remove }
+		options: { folder: new Map(), kind: new Map(), media: new Map(), language: new Map() }, // value -> { row, input, count }
+		authorOptions: new Map(), // the same for the authors listed now
+		authorNames: new Map(), // handle -> display name, for chips
+		authorText: new Map(), // handle -> normalized name and handle, for the author finder
+		searchTimer: 0,
+		...defaultArrangement(), // sort, group, collapsed
+		groups: [], // what the list shows: each group from BookmarkLogic.groupItems with its <section> and rows <div> once drawn
+		cursor: { group: 0, item: 0 }, // the next item to render
+		loadToken: 0, // so a slow read of an older file cannot replace a newer one
+		fileText: null, // the raw text of the file now shown (never the example); only there so it can be kept
+		kept: false, // true only while the file shown is the one stored in this browser
+		keepOp: 0, // counts the changes to what is kept, so a slow save cannot mark a different file or an unticked box as kept
+		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
+		images: { failures: 0, disabled: false },
+		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
+		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the six-line clamp"
+	};
+
+	const $ = (id) => document.getElementById(id);
+	const els = {};
+
+	// ---- small helpers ----------------------------------------------------------------------------------------------
+
+	function el(tag, className, text) {
+		const node = document.createElement(tag);
+		if (className) node.className = className;
+		if (text !== undefined) node.textContent = text;
+		return node;
+	}
+
+	// Runs one step of showing a file. A failure leaves nothing half-built: the chooser comes back with a plain message.
+	function guarded(step) {
+		try {
+			step();
+		} catch (error) {
+			console.error('Bookmarks viewer could not show this file:', error);
+			showMessage('Something went wrong showing this file. Try another file, or reload the page.');
+		}
+	}
+
+	// addEventListener for anything that draws the list: the handler runs guarded.
+	function listen(target, type, handler) {
+		target.addEventListener(type, (event) => guarded(() => handler(event)));
+	}
+
+	const plural = (count, one, many) => `${NUMBER.format(count)} ${count === 1 ? one : many}`;
+	const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+	const asString = (value) => (typeof value === 'string' ? value : '');
+
+	// "1.2k", "3.4M": one decimal below 100 of a unit, none above.
+	function compactNumber(value) {
+		if (value < 1000) return NUMBER.format(value);
+		for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) {
+			const scaled = value / size;
+			const rounded = scaled >= 99.95 ? Math.round(scaled) : Math.round(scaled * 10) / 10;
+			if (rounded >= 1) return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}${suffix}`;
+		}
+		return NUMBER.format(value);
+	}
+
+	// Up to two letters: the first letters of the first two words of the name, else the handle's first letter, else "?".
+	function initials(name, handle) {
+		const words = name.trim().split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+		const letters = words.slice(0, 2).map((word) => [...word.replace(/^[^\p{L}\p{N}]+/u, '')][0]);
+		if (letters.length > 0) return letters.join('').toUpperCase();
+		return handle !== '' ? [...handle][0].toUpperCase() : '?';
+	}
+
+	// A hue from 0 to 359 that is always the same for the same handle.
+	function hueOf(handle) {
+		let hash = 0;
+		for (const character of handle) hash = (Math.imul(hash, 31) + character.codePointAt(0)) | 0;
+		return Math.abs(hash) % 360;
+	}
+
+	// The folder's id as a string, or null when it has no usable id.
+	const folderIdOf = (folder) => (typeof folder.id === 'string' || typeof folder.id === 'number' ? String(folder.id) : null);
+
+	// The places in `text` the search words match, as BookmarkLogic.highlightRanges finds them, read left to right.
+	const marksFor = (text) => ({ ranges: L.highlightRanges(text, state.words), next: 0 });
+
+	// Puts `value` into `parent` as text nodes and <mark> elements holding text. `offset` is where `value` starts in the
+	// whole text the ranges refer to. Ranges are walked in order, so each is looked at once.
+	function appendMarked(parent, value, offset, marks) {
+		const end = offset + value.length;
+		let at = offset;
+		while (at < end) {
+			while (marks.next < marks.ranges.length && marks.ranges[marks.next].end <= at) marks.next += 1;
+			const range = marks.ranges[marks.next];
+			if (range === undefined || range.start >= end) {
+				parent.append(document.createTextNode(value.slice(at - offset)));
+				return;
+			}
+			if (range.start > at) {
+				parent.append(document.createTextNode(value.slice(at - offset, range.start - offset)));
+				at = range.start;
+			}
+			const stop = Math.min(range.end, end);
+			parent.append(el('mark', '', value.slice(at - offset, stop - offset)));
+			at = stop;
+		}
+	}
+
+	// A span of plain text with the search words marked.
+	function markedSpan(className, text) {
+		const span = el('span', className);
+		appendMarked(span, text, 0, marksFor(text));
+		return span;
+	}
+
+	// Puts text on the page as text nodes, with https:// addresses as links and the search words marked. A match that
+	// reaches into a link is marked inside the same link, so a link is always one <a> made from one linkify segment.
+	function appendLinkified(parent, text) {
+		const marks = marksFor(text);
+		let offset = 0;
+		for (const segment of L.linkify(text)) {
+			if (segment.type === 'link') {
+				const link = el('a', 'text-link');
+				appendMarked(link, segment.value, offset, marks);
+				link.href = segment.value;
+				link.target = '_blank';
+				link.rel = 'noopener noreferrer';
+				parent.append(link);
+			} else {
+				appendMarked(parent, segment.value, offset, marks);
+			}
+			offset += segment.value.length;
+		}
+	}
+
+	// ---- loading ----------------------------------------------------------------------------------------------------
+
+	async function openFile(file) {
+		const token = ++state.loadToken;
+		let content;
+		try {
+			content = await file.text();
+		} catch {
+			if (token === state.loadToken) showMessage("This file couldn't be read. Try choosing it again.");
+			return;
+		}
+		if (token !== state.loadToken) return;
+		let parsed;
+		try {
+			parsed = JSON.parse(content);
+		} catch {
+			showMessage("This file is not valid JSON, so it can't be an export from x-bookmarks-export. Choose the bookmarks.json file the tool created.");
+			return;
+		}
+		const read = readExport(parsed);
+		if (read.data === undefined) showMessage(read.message);
+		else showFile(read.data, { text: content });
+	}
+
+	function openExample() {
+		state.loadToken += 1;
+		const read = readExport(globalThis.BookmarkExample);
+		if (read.data === undefined) showMessage(read.message);
+		else showFile(read.data, { isExample: true });
+	}
+
+	// The data to show for a parsed file, or { message } saying why it cannot be shown.
+	function readExport(parsed) {
+		const result = L.loadExport(parsed);
+		if (!result.ok) return { message: result.message };
+		const { data } = result;
+		const entries = parsed.bookmarks.length;
+		if (data.items.length === 0 && entries > 0) {
+			const reason = `None of the ${NUMBER.format(entries)} entries in this file could be read, so it doesn't look like an export from x-bookmarks-export.`;
+			return { message: [reason, ...data.meta.warnings].join(' ') };
+		}
+		return { data };
+	}
+
+	// Shows a file that readExport accepted. `text` is the file as it was read, `kept` whether it is the one stored in this browser.
+	function showFile(data, { isExample = false, text = null, kept = false } = {}) {
+		state.data = data;
+		state.isExample = isExample;
+		state.fileText = isExample ? null : text;
+		state.kept = kept && !isExample;
+		state.keepOp += 1;
+		state.folderNames = new Map();
+		for (const folder of data.folders) {
+			const id = folderIdOf(folder);
+			if (id !== null && typeof folder.name === 'string' && folder.name.trim() !== '' && !state.folderNames.has(id)) state.folderNames.set(id, folder.name);
+		}
+		guarded(showViewer);
+	}
+
+	// Back to the chooser, with a message saying what went wrong.
+	function showMessage(text) {
+		showChooser();
+		els.loadMessage.textContent = text;
+		els.loadMessage.hidden = false;
+	}
+
+	function showChooser() {
+		state.data = null;
+		state.fileText = null;
+		state.kept = false; // the file stays stored; it is just no longer the one on screen
+		state.keepOp += 1;
+		renderKeep();
+		clearTimeout(state.searchTimer);
+		clearList();
+		els.viewer.hidden = true;
+		els.chooser.hidden = false;
+		els.loadMessage.hidden = true;
+		els.loadMessage.textContent = '';
+		els.fileInput.value = ''; // so choosing the same file again still counts as a change
+	}
+
+	function showViewer() {
+		els.chooser.hidden = true;
+		els.viewer.hidden = false;
+		renderHeader();
+		const facets = buildPanel();
+		Object.assign(state, defaultArrangement());
+		state.filtersOpen = false;
+		refreshResults(facets); // the filters are still the empty ones that buildPanel counted for: the facets are not counted again
+		window.scrollTo(0, 0);
+		els.viewerTitle.focus({ preventScroll: true });
+	}
+
+	// ---- header -----------------------------------------------------------------------------------------------------
+
+	function renderHeader() {
+		const { meta, folders, items } = state.data;
+		els.exampleLabel.hidden = !state.isExample;
+		const parts = [plural(items.length, 'bookmark', 'bookmarks'), plural(folders.length, 'folder', 'folders')];
+		const exported = L.formatUtcDate(meta.exportedAt);
+		if (exported !== '') parts.push(`exported ${exported}`);
+		// "1,204 bookmarks · 3 folders · exported 20 Dec 2026": each part stays on one line (CSS); the line wraps between them.
+		els.summary.replaceChildren(
+			...parts.flatMap((part, i) => {
+				const span = el('span', 'summary-part', i < parts.length - 1 ? `${part} ·` : part);
+				return i === 0 ? [span] : [' ', span];
+			}),
+		);
+		renderKeep();
+
+		els.partialBanner.hidden = meta.complete;
+		if (!meta.complete) {
+			const firstError = meta.errors.length > 0 ? asString(meta.errors[0].message).trim() : '';
+			els.partialBanner.textContent = ['This is a partial export. X cut it short, so some bookmarks are missing.', firstError].filter(Boolean).join(' ');
+		}
+
+		els.notices.replaceChildren(...meta.warnings.map((warning) => el('p', 'notice', warning)));
+
+		els.layout.hidden = items.length === 0;
+		els.empty.hidden = items.length > 0;
+		els.empty.textContent = items.length > 0 ? '' : 'This export has no bookmarks. If you expected some, run x-bookmarks-export again and open the new file.';
+	}
+
+	// ---- keeping the file in this browser ---------------------------------------------------------------------------
+	// Opt-in, and only the text of one file is kept (store.js). Storage is a convenience: it may be missing, blocked or full,
+	// and then nothing is shown about it; the box is simply not ticked.
+
+	// A call to the store that cannot fail: `failure` is the answer when it throws, rejects or the store is missing.
+	async function storage(method, failure, ...args) {
+		try {
+			return await Store[method](...args);
+		} catch {
+			return failure;
+		}
+	}
+
+	// The keep control follows state: shown for a file of the user's own, ticked and with its status while that file is the stored one.
+	function renderKeep() {
+		els.keep.hidden = Store === undefined || state.isExample || state.fileText === null;
+		els.keepFile.checked = state.kept;
+		els.keepStatus.textContent = state.kept ? 'Saved in this browser.' : '';
+		els.forgetFile.hidden = !state.kept;
+	}
+
+	function setStored(stored) {
+		state.stored = stored && Store !== undefined;
+		els.savedFile.hidden = !state.stored;
+	}
+
+	async function onKeepChange() {
+		if (!els.keepFile.checked) {
+			forgetStored();
+			return;
+		}
+		const op = ++state.keepOp;
+		const saved = await storage('save', false, state.fileText);
+		guarded(() => {
+			if (saved) setStored(true); // whatever is on screen now, the file that was saved is stored
+			if (op !== state.keepOp) return; // another file was opened, or the box was unticked, meanwhile
+			state.kept = saved;
+			renderKeep();
+		});
+	}
+
+	// Removes the stored file. The file on screen, if any, stays and is no longer kept.
+	async function forgetStored() {
+		state.keepOp += 1;
+		state.kept = false;
+		renderKeep();
+		setStored(false);
+		await storage('forget', undefined);
+		setStored(false);
+	}
+
+	// Opens the file stored in this browser, if there is one and it is a usable export. Otherwise it says nothing, and
+	// text that is no longer an export is forgotten. At startup the chooser is already showing: a file chosen before this
+	// finishes wins.
+	async function openStored() {
+		const token = ++state.loadToken;
+		const text = await storage('load', null);
+		guarded(() => {
+			setStored(typeof text === 'string');
+			if (typeof text !== 'string' || token !== state.loadToken) return;
+			let read = {}; // no data: not JSON, unless the next line says otherwise
+			try {
+				read = readExport(JSON.parse(text));
+			} catch {
+				// not JSON
+			}
+			if (read.data === undefined) {
+				forgetStored();
+				return;
+			}
+			showFile(read.data, { text, kept: true });
+		});
+	}
+
+	// ---- list -------------------------------------------------------------------------------------------------------
+
+	function clearList() {
+		state.clamps.observer?.disconnect();
+		state.clamps.near.clear();
+		state.groups = [];
+		state.cursor = { group: 0, item: 0 };
+		els.list.replaceChildren();
+		els.listEnd.hidden = true;
+	}
+
+	// Filtered items, sorted, then grouped, drawn from the top: the first batch of rows.
+	function renderList() {
+		clearList();
+		renderToolbar();
+		const sorted = L.sortItems(state.filtered, state.sort.key, state.sort.reversed);
+		state.groups = L.groupItems(sorted, state.group, state.data.folders).map((group) => ({ ...group, section: null, rows: null }));
+		renderNextBatch();
+	}
+
+	// The controls above the list show state.sort and state.group.
+	function renderToolbar() {
+		const { key, reversed } = state.sort;
+		els.groupBy.value = state.group;
+		els.sortBy.value = key;
+		els.sortReverse.textContent = DIRECTION_LABELS[key][reversed ? 1 : 0]; // the text says the direction, so no aria-pressed
+		els.groupActions.hidden = state.group === 'none';
+		els.groupNote.hidden = state.group !== 'folder' || state.filtered.length === 0;
+	}
+
+	const hasMoreRows = () => state.cursor.group < state.groups.length;
+
+	// Whether the end of the list is within reach of the screen, from where it is on the page now.
+	function listEndIsNear() {
+		const box = els.listEnd.getBoundingClientRect();
+		return box.bottom >= 0 && box.top <= window.innerHeight + LIST_END_REACH;
+	}
+
+	// Adds up to BATCH_SIZE rows, opening group sections as it reaches them. A group the user closed gets its header and
+	// no rows, and costs nothing from the batch, so every group is reached.
+	function renderNextBatch() {
+		const added = [];
+		while (added.length < BATCH_SIZE && hasMoreRows()) {
+			const group = state.groups[state.cursor.group];
+			if (group.section === null) openGroup(group, state.cursor.group);
+			if (state.collapsed.has(group.key)) {
+				state.cursor = { group: state.cursor.group + 1, item: 0 };
+				continue;
+			}
+			const rows = [];
+			while (added.length + rows.length < BATCH_SIZE && state.cursor.item < group.items.length) {
+				rows.push(renderRow(group.items[state.cursor.item]));
+				state.cursor.item += 1;
+			}
+			group.rows.append(...rows);
+			added.push(...rows);
+			if (state.cursor.item >= group.items.length) state.cursor = { group: state.cursor.group + 1, item: 0 };
+		}
+		watchClamps(added);
+		els.listEnd.hidden = !hasMoreRows();
+	}
+
+	// A section for a group: a header when the list is grouped, then a place for the rows. The place always exists, empty
+	// while the group is closed, so the header can name it.
+	function openGroup(group, index) {
+		group.section = el('section', 'group');
+		group.rows = el('div', 'group-rows');
+		group.rows.id = `group-rows-${index}`;
+		if (state.group !== 'none') group.section.append(renderGroupHeader(group));
+		group.section.append(group.rows);
+		els.list.append(group.section);
+	}
+
+	// A heading holding one button: the group's name and how many bookmarks of it match the filters. The chevron is drawn by CSS.
+	function renderGroupHeader(group) {
+		const heading = el('h2', 'group-title');
+		const toggle = el('button', 'group-toggle');
+		toggle.type = 'button';
+		toggle.setAttribute('aria-expanded', String(!state.collapsed.has(group.key)));
+		toggle.setAttribute('aria-controls', group.rows.id);
+		const chevron = el('span', 'group-chevron');
+		chevron.setAttribute('aria-hidden', 'true');
+		toggle.append(chevron, el('span', 'group-label', group.label), el('span', 'group-sep', ' · '), el('span', 'group-count', NUMBER.format(group.items.length)));
+		listen(toggle, 'click', () => toggleGroup(group, toggle));
+		heading.append(toggle);
+		return heading;
+	}
+
+	function toggleGroup(group, toggle) {
+		const closing = !state.collapsed.has(group.key);
+		if (closing) state.collapsed.add(group.key);
+		else state.collapsed.delete(group.key);
+		toggle.setAttribute('aria-expanded', String(!closing));
+		if (closing) closeGroup(group);
+		else openRows(group);
+	}
+
+	// Takes the rows of a group off the page. If the list had stopped in the middle of it, the rest is skipped.
+	function closeGroup(group) {
+		const index = state.groups.indexOf(group);
+		group.rows.replaceChildren();
+		if (state.cursor.group === index) state.cursor = { group: index + 1, item: 0 };
+		els.listEnd.hidden = !hasMoreRows();
+	}
+
+	// Puts the rows of a group back. A group of one batch or less goes back where it was: the groups after it, what is
+	// opened in them and the cursor stay as they are. A bigger group takes the later groups off the page, and they come back,
+	// a batch at a time, as the list is scrolled; everything above stays as it is, so the page does not jump.
+	function openRows(group) {
+		const index = state.groups.indexOf(group);
+		if (group.items.length <= BATCH_SIZE && index < state.cursor.group) {
+			const rows = group.items.map(renderRow);
+			group.rows.append(...rows);
+			watchClamps(rows);
+			return;
+		}
+		for (const later of state.groups.slice(index + 1)) {
+			later.section?.remove();
+			later.section = later.rows = null;
+		}
+		state.cursor = { group: index, item: 0 };
+		renderNextBatch();
+	}
+
+	// ---- rows -------------------------------------------------------------------------------------------------------
+
+	function renderRow(item) {
+		const x = item.x;
+		const row = el('article', 'bookmark');
+		row.dataset.id = String(item.id);
+		if (x.kinds.includes('repost')) row.append(el('p', 'repost-label', 'Reposted'));
+		row.append(renderByline(item), renderText(x.text, 'post-body'));
+		if (isObject(x.post.quoted)) row.append(renderQuoted(x.post.quoted, x.quotedText));
+		const badges = renderBadges(item);
+		if (badges.childElementCount > 0) row.append(badges);
+		const counts = renderCounts(x.post);
+		if (counts.childElementCount > 0) row.append(counts);
+		return row;
+	}
+
+	function renderByline(item) {
+		const x = item.x;
+		const tweetBy = isObject(x.post.tweetBy) ? x.post.tweetBy : {};
+		const userName = asString(tweetBy.userName);
+		const byline = el('header', 'byline');
+		byline.append(renderAvatar(x.authorName, x.handle, tweetBy.profileImage));
+
+		const who = el('div', 'who');
+		who.append(x.authorName === '' ? el('span', 'author-name', 'Unknown author') : markedSpan('author-name', x.authorName));
+		if (userName !== '' && L.normalize(userName) !== L.normalize(x.authorName)) who.append(markedSpan('handle', `@${userName}`));
+		if (x.ts !== null) {
+			const time = el('time', 'post-date', L.formatUtcDate(x.ts));
+			time.dateTime = new Date(x.ts).toISOString();
+			who.append(time);
+		}
+		byline.append(who);
+
+		const url = L.openOnXUrl([x.post.url, item.url], x.post.id); // an address from the file only if it is on x.com or twitter.com
+		if (url !== null) {
+			const open = el('a', 'open-link', 'Open on X');
+			open.href = url;
+			open.target = '_blank';
+			open.rel = 'noopener noreferrer';
+			open.setAttribute('aria-label', `Open on X: post by ${x.authorName || 'unknown author'}`);
+			byline.append(open);
+		}
+		return byline;
+	}
+
+	// Initials on a coloured disc; the real picture goes on top if it loads. Pictures from other sites are blocked in
+	// some places (such as inside Claude), so after a few failures in a row no more are tried.
+	function renderAvatar(name, handle, imageUrl) {
+		const avatar = el('span', 'avatar', initials(name, handle));
+		avatar.setAttribute('aria-hidden', 'true');
+		avatar.style.setProperty('--avatar-hue', String(hueOf(handle)));
+		const src = L.avatarUrl(imageUrl); // null unless the picture is on twimg.com: any other address is never requested
+		if (src !== null && !state.images.disabled) {
+			const image = document.createElement('img');
+			image.alt = '';
+			image.decoding = 'async';
+			image.referrerPolicy = 'no-referrer';
+			image.addEventListener('load', onAvatarLoad);
+			image.addEventListener('error', onAvatarError);
+			image.src = src;
+			avatar.append(image);
+		}
+		return avatar;
+	}
+
+	function onAvatarLoad() {
+		state.images.failures = 0;
+	}
+
+	function onAvatarError(event) {
+		event.currentTarget.remove();
+		state.images.failures += 1;
+		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
+	}
+
+	// The post text, clamped to six lines, with a "Show more" toggle that stays hidden until measureClamps finds the text really
+	// overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters, the width
+	// of the column and the size of the text, so no length can say a text fits.
+	function renderText(text, className) {
+		const body = el('div', className);
+		const paragraph = el('p', 'post-text');
+		appendLinkified(paragraph, text);
+		body.append(paragraph);
+		if (text !== '') {
+			paragraph.classList.add('clamped');
+			const toggle = el('button', 'text-toggle', 'Show more');
+			toggle.type = 'button';
+			toggle.hidden = true;
+			toggle.setAttribute('aria-expanded', 'false');
+			listen(toggle, 'click', onToggleText);
+			body.append(toggle);
+		}
+		return body;
+	}
+
+	function onToggleText(event) {
+		const toggle = event.currentTarget;
+		toggle.dataset.chosen = 'true'; // the reader decided: a search match no longer opens this text
+		setTextOpen(toggle, toggle.getAttribute('aria-expanded') !== 'true');
+	}
+
+	// ---- the six-line clamp -----------------------------------------------------------------------------------------
+	// Whether a text overflows six lines is measured at the width it is shown at: when its row first comes near the screen
+	// (rows far off are not laid out, because of content-visibility), and again, for the rows near the screen, when the
+	// list's width changes. A text with a search match hidden by the clamp opens, unless the reader chose with its toggle.
+
+	// New rows on the page: those near the screen now are measured at once, the others when they come near.
+	function watchClamps(rows) {
+		const candidates = rows.filter((row) => row.querySelector('.text-toggle') !== null);
+		const { observer, near } = state.clamps;
+		if (observer === null) {
+			measureClamps(candidates); // no IntersectionObserver: measure everything now
+			return;
+		}
+		const screen = window.innerHeight;
+		const boxes = candidates.map((row) => row.getBoundingClientRect());
+		const close = candidates.filter((row, i) => boxes[i].bottom > -screen && boxes[i].top < 4 * screen); // as CLAMP_REACH
+		for (const row of close) near.add(row);
+		measureClamps(close);
+		for (const row of candidates) observer.observe(row);
+	}
+
+	function onRowsNear(entries) {
+		const { near } = state.clamps;
+		for (const entry of entries) {
+			if (entry.isIntersecting) near.add(entry.target);
+			else near.delete(entry.target);
+		}
+		measureClamps(entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target));
+	}
+
+	// The list changed width: once it stops changing, the rows near the screen are measured again.
+	function onListResize(entries) {
+		const width = entries[entries.length - 1].contentRect.width;
+		if (width === state.clamps.width) return; // only the height changed: rows were added or removed
+		state.clamps.width = width;
+		clearTimeout(state.clamps.timer);
+		state.clamps.timer = setTimeout(() => guarded(() => measureClamps([...state.clamps.near])), RESIZE_DELAY_MS);
+	}
+
+	// Measures the texts of `rows` not yet measured at the list's current width. Every text is clamped first, then all are
+	// read, then all are set: the page is laid out once for the lot, not once for each text. A text with no layout at all (a
+	// clamped text is never empty, so its height is 0 only when it is not laid out: hidden, or not shown yet) is skipped, with
+	// nothing recorded for it, so that it is measured when it comes near again; it must not be taken for a text that fits.
+	function measureClamps(rows) {
+		const width = String(els.list.clientWidth);
+		const paragraphs = rows
+			.filter((row) => row.isConnected)
+			.flatMap((row) => [...row.querySelectorAll('.text-toggle')].map((toggle) => toggle.previousElementSibling))
+			.filter((paragraph) => paragraph.dataset.clampWidth !== width);
+		for (const paragraph of paragraphs) paragraph.classList.add('clamped'); // measured clamped, whatever is shown now
+		const found = paragraphs.map((paragraph) => {
+			if (paragraph.clientHeight === 0) return null;
+			const overflows = paragraph.scrollHeight > paragraph.clientHeight + 2;
+			return { overflows, hiddenMatch: overflows && allMatchesHidden(paragraph) };
+		});
+		paragraphs.forEach((paragraph, i) => {
+			if (found[i] === null) return;
+			paragraph.dataset.clampWidth = width;
+			const toggle = paragraph.nextElementSibling;
+			const { overflows, hiddenMatch } = found[i];
+			toggle.hidden = !overflows;
+			setTextOpen(toggle, overflows && (toggle.getAttribute('aria-expanded') === 'true' || (hiddenMatch && toggle.dataset.chosen !== 'true')));
+		});
+	}
+
+	// Whether the text has search matches and every one of them lies below its sixth line. A text is opened for a match only
+	// when that is so: while some match is in the six lines shown, the reader can see one already.
+	function allMatchesHidden(paragraph) {
+		const marks = paragraph.querySelectorAll('mark');
+		if (marks.length === 0) return false;
+		const bottom = paragraph.getBoundingClientRect().top + paragraph.clientHeight;
+		// A match is below when its first line is: one that starts on line six and runs on is seen. One with no box counts as seen.
+		return [...marks].every((mark) => (mark.getClientRects()[0]?.bottom ?? -Infinity) > bottom + 1);
+	}
+
+	// Opens or closes a text with a toggle. A text whose toggle is hidden fits, so it is never clamped.
+	function setTextOpen(toggle, open) {
+		toggle.previousElementSibling.classList.toggle('clamped', !open && !toggle.hidden);
+		toggle.setAttribute('aria-expanded', String(open));
+		toggle.textContent = open ? 'Show less' : 'Show more';
+	}
+
+	// A link inside a clamped text that gets keyboard focus opens the text, so the link and its focus ring can be seen.
+	function onListFocus(event) {
+		const paragraph = event.target.closest('.post-text.clamped');
+		if (paragraph !== null && event.target.matches(':focus-visible')) setTextOpen(paragraph.nextElementSibling, true);
+	}
+
+	// The quoted post, one level deep: its author and its text (`text` is the decoded text from BookmarkLogic, as for the post
+	// itself). A quote inside it is not expanded.
+	function renderQuoted(quoted, text) {
+		const box = el('div', 'quoted');
+		const tweetBy = isObject(quoted.tweetBy) ? quoted.tweetBy : {};
+		const userName = asString(tweetBy.userName);
+		const name = asString(tweetBy.fullName).trim();
+		const by = el('p', 'quoted-by');
+		if (name !== '') by.append(el('span', 'author-name', name));
+		if (userName !== '') by.append(el('span', 'handle', `@${userName}`));
+		if (by.childElementCount === 0) by.append(el('span', 'author-name', 'Quoted post'));
+		box.append(by, renderText(text, 'quoted-body'));
+		return box;
+	}
+
+	const MEDIA_LABELS = [
+		['photo', 'photo', 'photos'],
+		['video', 'video', 'videos'],
+		['gif', 'GIF', 'GIFs'],
+	];
+
+	function renderBadges(item) {
+		const x = item.x;
+		const badges = el('div', 'badges');
+		const media = Array.isArray(x.post.media) ? x.post.media : [];
+		for (const [type, one, many] of MEDIA_LABELS) {
+			const count = media.filter((entry) => isObject(entry) && typeof entry.type === 'string' && entry.type.toLowerCase() === type).length;
+			if (count > 0) badges.append(el('span', 'badge', plural(count, one, many)));
+		}
+		if (x.domain !== null) badges.append(el('span', 'badge domain', x.domain));
+		const seen = new Set();
+		for (const id of x.folderIds) {
+			if (typeof id !== 'string' && typeof id !== 'number') continue;
+			const key = String(id);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const chip = el('span', 'chip folder-chip', state.folderNames.get(key) ?? key);
+			chip.title = 'Folder';
+			badges.append(chip);
+		}
+		return badges;
+	}
+
+	const COUNT_FIELDS = [
+		['likeCount', 'like', 'likes'],
+		['retweetCount', 'repost', 'reposts'],
+		['replyCount', 'reply', 'replies'],
+		['viewCount', 'view', 'views'],
+	];
+
+	// Engagement counts in words with compact numbers; a screen reader hears the exact number.
+	function renderCounts(post) {
+		const counts = el('p', 'counts');
+		for (const [field, one, many] of COUNT_FIELDS) {
+			const value = post[field];
+			if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
+			const exact = plural(value, one, many);
+			const count = el('span', 'count');
+			const shown = el('span', '', `${compactNumber(value)} ${value === 1 ? one : many}`);
+			if (shown.textContent !== exact) {
+				shown.setAttribute('aria-hidden', 'true');
+				count.title = exact;
+				count.append(shown, el('span', 'visually-hidden', exact));
+			} else {
+				count.append(shown);
+			}
+			counts.append(count);
+		}
+		return counts;
+	}
+
+	// ---- filter panel -----------------------------------------------------------------------------------------------
+
+	const KIND_OPTIONS = [['post', 'Original posts'], ['reply', 'Replies'], ['quote', 'Quotes'], ['repost', 'Reposts']];
+	const MEDIA_OPTIONS = [['photo', 'Photo'], ['video', 'Video'], ['gif', 'GIF']];
+	const LIST_FILTERS = { author: 'authors', kind: 'kinds', media: 'media', language: 'languages' }; // input name -> filters key
+	const labelOf = (table, value) => table.find(([key]) => key === value)?.[1] ?? value;
+	const collapseSpaces = (value) => value.trim().replace(/\s+/g, ' ');
+
+	// The day a date field holds, or null when it holds none. The field lets a fifth digit be typed into the year; the filter
+	// only reads four, so such a year is brought back to 9999, in the field too: it never shows a value the filter ignores.
+	// Whether a value is a real day is BookmarkLogic.dayStart's call, the same one the filter makes.
+	function dayOf(input) {
+		const clamped = input.value.replace(/^\d{5,}(?=-)/, '9999');
+		if (clamped !== input.value) input.value = clamped;
+		return L.dayStart(input.value) === null ? null : input.value;
+	}
+	const folderLabel = (id) => (id === 'none' ? 'No folder' : (state.folderNames.get(id) ?? id));
+	const authorLabel = (handle) => state.authorNames.get(handle) || `@${handle}`;
+
+	// One checkbox or radio with its text and, when `counted`, a place for how many results choosing it would give.
+	function makeOption(type, name, value, text, counted) {
+		const row = el('label', 'option');
+		const input = document.createElement('input');
+		input.type = type;
+		input.name = name;
+		input.value = value;
+		row.append(input, el('span', 'option-text', text));
+		const count = counted ? el('span', 'option-count') : null;
+		if (count !== null) row.append(count);
+		return { row, input, count };
+	}
+
+	// Fills `host` with options, [{ value, text, counted }], and returns them by value.
+	function buildOptions(host, type, name, entries) {
+		const options = new Map();
+		for (const { value, text, counted = true } of entries) {
+			if (!options.has(value)) options.set(value, makeOption(type, name, value, text, counted));
+		}
+		host.replaceChildren(...[...options.values()].map((option) => option.row));
+		return options;
+	}
+
+	function setCount(option, count) {
+		option.count.textContent = NUMBER.format(count);
+		option.row.classList.toggle('is-empty', count === 0); // dimmed; still there and still usable
+	}
+
+	// Updates counts, dimming and ticks in place; the controls themselves are never rebuilt, so focus stays where it is.
+	function updateOptions(options, counts, isSelected) {
+		for (const [value, option] of options) {
+			option.input.checked = isSelected(value);
+			if (option.count !== null) setCount(option, Object.hasOwn(counts, value) ? counts[value] : 0);
+		}
+	}
+
+	// Resets the filters and builds the parts of the panel that depend on the file: folders, languages and authors. Returns
+	// the facet counts for the (empty) filters, which it counted to build them.
+	function buildPanel() {
+		const { items, folders } = state.data;
+		clearTimeout(state.searchTimer);
+		state.filters = L.emptyFilters();
+		els.authorFind.value = '';
+		syncFields();
+		const facets = L.facetCounts(items, state.filters);
+
+		const folderEntries = [{ value: '', text: 'All', counted: false }];
+		const listed = new Set(['', 'none']);
+		for (const folder of folders) {
+			const id = folderIdOf(folder);
+			if (id === null || listed.has(id)) continue;
+			listed.add(id);
+			folderEntries.push({ value: id, text: folderLabel(id) });
+		}
+		for (const id of Object.keys(facets.folders)) if (!listed.has(id)) folderEntries.push({ value: id, text: id }); // used by bookmarks but not listed in the file
+		folderEntries.push({ value: 'none', text: 'No folder' });
+		state.options.folder = buildOptions(els.folderOptions, 'radio', 'folder', folderEntries);
+
+		const languageEntries = Object.entries(facets.languages)
+			.sort(([, a], [, b]) => b - a) // the most used first
+			.map(([code]) => ({ value: code, text: L.languageLabel(code) }));
+		state.options.language = buildOptions(els.languageOptions, 'checkbox', 'language', languageEntries);
+
+		state.authorNames = new Map(facets.authors.map((author) => [author.handle, author.name]));
+		state.authorText = new Map(facets.authors.map((author) => [author.handle, L.normalize(`${author.name} ${author.handle}`)]));
+		state.authorOptions = new Map();
+		els.authorOptions.replaceChildren();
+		return facets;
+	}
+
+	// The text boxes, dates and "Has links" follow state.filters. Used after a chip or "Clear all" changed the filters, never
+	// while typing.
+	function syncFields() {
+		const filters = state.filters;
+		els.search.value = filters.search;
+		els.dateFrom.value = filters.from ?? '';
+		els.dateTo.value = filters.to ?? '';
+		els.hasLinks.checked = filters.hasLinks;
+	}
+
+	// The authors that match the finder, the selected ones first, then by count; at most MAX_AUTHORS, with a note when more
+	// match. A selected author is always listed, at the top, even when the finder no longer matches its name: the filter and its
+	// chip stay, and so does the box that undoes it. While focus is inside the list nothing is rebuilt (the box being ticked
+	// keeps its focus and its place); only counts and ticks are updated.
+	function renderAuthors() {
+		const { authors } = state.facets;
+		const selected = new Set(state.filters.authors);
+		if (els.authorOptions.contains(document.activeElement)) {
+			const counts = new Map(authors.map((author) => [author.handle, author.count]));
+			for (const [handle, option] of state.authorOptions) {
+				option.input.checked = selected.has(handle);
+				setCount(option, counts.get(handle) ?? 0);
+			}
+			return;
+		}
+		const words = L.searchWords(els.authorFind.value);
+		const matching = authors.filter((author) => words.every((word) => state.authorText.get(author.handle).includes(word)));
+		const pinned = authors.filter((author) => selected.has(author.handle));
+		const others = matching.filter((author) => !selected.has(author.handle));
+		const shown = [...pinned, ...others.slice(0, Math.max(0, MAX_AUTHORS - pinned.length))];
+		state.authorOptions = new Map();
+		els.authorOptions.replaceChildren(
+			...shown.map((author) => {
+				const text = L.normalize(author.name) === author.handle ? `@${author.handle}` : `${author.name} (@${author.handle})`;
+				const option = makeOption('checkbox', 'author', author.handle, text, true);
+				option.input.checked = selected.has(author.handle);
+				setCount(option, author.count);
+				state.authorOptions.set(author.handle, option);
+				return option.row;
+			}),
+		);
+		const hidden = others.length - (shown.length - pinned.length);
+		els.authorNote.hidden = matching.length > 0 && hidden === 0;
+		els.authorNote.textContent = matching.length > 0 ? `${NUMBER.format(hidden)} more, keep typing to narrow` : words.length > 0 ? 'No authors match.' : 'No authors in this file.';
+	}
+
+	function updatePanel() {
+		const { filters, facets } = state;
+		updateOptions(state.options.folder, facets.folders, (value) => (filters.folder ?? '') === value);
+		updateOptions(state.options.kind, facets.kinds, (value) => filters.kinds.includes(value));
+		updateOptions(state.options.media, facets.media, (value) => filters.media.includes(value));
+		updateOptions(state.options.language, facets.languages, (value) => filters.languages.includes(value));
+		renderAuthors();
+		els.clearFilters.disabled = state.chips.length === 0;
+	}
+
+	// ---- results: result line, chips, and the list ------------------------------------------------------------------
+
+	// One chip per active filter value, in the order of the panel.
+	function activeChips() {
+		const filters = state.filters;
+		const chips = [];
+		const add = (group, value, remove) => chips.push({ text: group === '' ? value : `${group}: ${value}`, name: group === '' ? value : `${group} ${value}`, remove });
+		const removeFrom = (key, value) => () => {
+			state.filters[key] = state.filters[key].filter((entry) => entry !== value);
+		};
+		if (state.words.length > 0) add('Search', collapseSpaces(filters.search), () => (state.filters.search = ''));
+		if (filters.folder !== null) add('Folder', folderLabel(filters.folder), () => (state.filters.folder = null));
+		for (const handle of filters.authors) add('Author', authorLabel(handle), removeFrom('authors', handle));
+		for (const kind of filters.kinds) add('Type', labelOf(KIND_OPTIONS, kind), removeFrom('kinds', kind));
+		for (const type of filters.media) add('Media', labelOf(MEDIA_OPTIONS, type), removeFrom('media', type));
+		if (filters.hasLinks) add('', 'Has links', () => (state.filters.hasLinks = false));
+		for (const code of filters.languages) add('Language', L.languageLabel(code), removeFrom('languages', code));
+		if (filters.from !== null || filters.to !== null) {
+			const from = filters.from === null ? '' : L.formatUtcDate(filters.from);
+			const to = filters.to === null ? '' : L.formatUtcDate(filters.to);
+			const range = filters.from !== null && filters.to !== null ? `${from} to ${to}` : filters.from !== null ? `from ${from}` : `to ${to}`;
+			add('Posted', range, () => Object.assign(state.filters, { from: null, to: null }));
+		}
+		return chips;
+	}
+
+	function renderResultBar() {
+		const total = state.data.items.length;
+		els.resultCount.textContent = `${NUMBER.format(state.filtered.length)} of ${plural(total, 'bookmark', 'bookmarks')}`;
+		els.noResults.hidden = total === 0 || state.filtered.length > 0;
+		els.chips.hidden = state.chips.length === 0;
+		renderFiltersToggle();
+		const rows = state.chips.map((chip, index) => {
+			const button = el('button', 'filter-chip');
+			button.type = 'button';
+			button.setAttribute('aria-label', `Remove filter: ${chip.name}`);
+			const cross = el('span', 'chip-cross', '×');
+			cross.setAttribute('aria-hidden', 'true');
+			button.append(el('span', '', chip.text), cross);
+			listen(button, 'click', () => removeChip(index));
+			const item = el('li');
+			item.append(button);
+			return item;
+		});
+		if (rows.length > 0) {
+			const clear = el('button', 'chips-clear', 'Clear all');
+			clear.id = 'chips-clear';
+			clear.type = 'button';
+			listen(clear, 'click', clearAll);
+			const item = el('li');
+			item.append(clear);
+			rows.push(item);
+		}
+		els.chips.replaceChildren(...rows);
+	}
+
+	// Applies state.filters everywhere: the list, the result line, the chips, and the counts in the panel. `facets` are the
+	// counts for these filters when the caller already has them.
+	function refreshResults(facets = L.facetCounts(state.data.items, state.filters)) {
+		const { items } = state.data;
+		state.words = L.searchWords(state.filters.search);
+		state.filtered = L.applyFilters(items, state.filters);
+		state.facets = facets;
+		state.chips = activeChips();
+		updatePanel();
+		renderResultBar();
+		renderList();
+	}
+
+	// If the results start above the top of the screen, scrolls up to them.
+	function scrollToResultsTop() {
+		const top = els.results.getBoundingClientRect().top;
+		if (top < 0) window.scrollBy(0, top);
+	}
+
+	// The filters changed after the file was shown: show the new results from their top.
+	function onFiltersChanged() {
+		refreshResults();
+		scrollToResultsTop();
+	}
+
+	function removeChip(index) {
+		state.chips[index].remove();
+		syncFields();
+		onFiltersChanged();
+		const buttons = els.chips.querySelectorAll('.filter-chip');
+		(buttons[Math.min(index, buttons.length - 1)] ?? els.resultCount).focus({ preventScroll: true }); // the clicked chip is gone
+	}
+
+	function clearAll() {
+		clearTimeout(state.searchTimer);
+		state.filters = L.emptyFilters();
+		els.authorFind.value = '';
+		syncFields();
+		onFiltersChanged();
+		els.resultCount.focus({ preventScroll: true }); // the button that was clicked is gone or disabled
+	}
+
+	// ---- the filter panel on narrow screens ---------------------------------------------------------------------------
+	// At 880px and below the panel folds behind the "Filters" button, which counts the active filters; wider, it always shows.
+
+	function renderFiltersToggle() {
+		const folded = NARROW.matches && !state.filtersOpen;
+		els.filters.hidden = folded; // folded means out of the tab order, not just out of sight
+		els.filtersToggle.setAttribute('aria-expanded', String(!folded));
+		els.filtersToggle.textContent = state.chips.length > 0 ? `Filters (${NUMBER.format(state.chips.length)})` : 'Filters';
+	}
+
+	function onFiltersToggle() {
+		state.filtersOpen = !state.filtersOpen;
+		renderFiltersToggle();
+	}
+
+	// The screen crossed 880px (a resize or a rotation). Narrowing while working in the panel keeps it open.
+	function onNarrowChange() {
+		if (NARROW.matches && els.filters.contains(document.activeElement)) state.filtersOpen = true;
+		renderFiltersToggle();
+	}
+
+	// ---- panel events -----------------------------------------------------------------------------------------------
+
+	function onFilterChange(event) {
+		const input = event.target;
+		const filters = state.filters;
+		if (input.name === 'folder') {
+			filters.folder = input.value === '' ? null : input.value;
+		} else if (Object.hasOwn(LIST_FILTERS, input.name)) {
+			const key = LIST_FILTERS[input.name];
+			const others = filters[key].filter((value) => value !== input.value);
+			filters[key] = input.checked ? [...others, input.value] : others;
+		} else if (input === els.hasLinks) {
+			filters.hasLinks = input.checked;
+		} else if (input === els.dateFrom) {
+			filters.from = dayOf(input);
+		} else if (input === els.dateTo) {
+			filters.to = dayOf(input);
+		} else {
+			return;
+		}
+		onFiltersChanged();
+	}
+
+	// Typing waits for a pause; a burst of keys makes one update. A change that is only whitespace changes nothing and is skipped.
+	function onSearchInput() {
+		clearTimeout(state.searchTimer);
+		state.searchTimer = setTimeout(() => {
+			guarded(() => {
+				const changed = collapseSpaces(els.search.value) !== collapseSpaces(state.filters.search);
+				state.filters.search = els.search.value;
+				if (changed) onFiltersChanged();
+			});
+		}, SEARCH_DELAY_MS);
+	}
+
+	// ---- group and sort events --------------------------------------------------------------------------------------
+
+	// Only the list is drawn again: facet counts and chips do not depend on how the results are arranged. The control that
+	// was used is not rebuilt, so it keeps focus.
+	function onArrangementChanged() {
+		renderList();
+		scrollToResultsTop();
+	}
+
+	function onGroupChange() {
+		state.group = els.groupBy.value;
+		state.collapsed = new Set(); // closed groups belong to the grouping they were closed in
+		onArrangementChanged();
+	}
+
+	function onSortChange() {
+		state.sort = { key: els.sortBy.value, reversed: false }; // a new key starts in its own direction
+		onArrangementChanged();
+	}
+
+	function onSortReverse() {
+		state.sort.reversed = !state.sort.reversed;
+		onArrangementChanged();
+	}
+
+	function onCollapseAll() {
+		state.collapsed = new Set(state.groups.map((group) => group.key));
+		renderList();
+	}
+
+	function onExpandAll() {
+		state.collapsed = new Set();
+		renderList();
+	}
+
+	// ---- events -----------------------------------------------------------------------------------------------------
+
+	function bindEvents() {
+		listen(els.chooseFile, 'click', () => els.fileInput.click());
+		listen(els.fileInput, 'change', () => {
+			const file = els.fileInput.files[0];
+			if (file) openFile(file);
+		});
+		listen(els.example, 'click', openExample);
+		listen(els.keepFile, 'change', onKeepChange);
+		listen(els.forgetFile, 'click', () => {
+			forgetStored();
+			els.keepFile.focus(); // the Forget button is gone
+		});
+		listen(els.openSaved, 'click', async () => {
+			await openStored();
+			if (!els.chooser.hidden) els.chooseFile.focus(); // it was not a usable export: the button is gone
+		});
+		listen(els.forgetSaved, 'click', () => {
+			forgetStored();
+			els.chooseFile.focus();
+		});
+		listen(els.openAnother, 'click', () => {
+			state.loadToken += 1;
+			showChooser();
+			els.chooseFile.focus();
+		});
+		listen(els.showMore, 'click', renderNextBatch);
+		listen(els.filtersToggle, 'click', onFiltersToggle);
+		listen(NARROW, 'change', onNarrowChange);
+		listen(els.list, 'focusin', onListFocus);
+		listen(els.filters, 'change', onFilterChange);
+		listen(els.search, 'input', onSearchInput);
+		listen(els.authorFind, 'input', renderAuthors);
+		listen(els.clearFilters, 'click', clearAll);
+		listen(els.noResultsClear, 'click', clearAll);
+		listen(els.groupBy, 'change', onGroupChange);
+		listen(els.sortBy, 'change', onSortChange);
+		listen(els.sortReverse, 'click', onSortReverse);
+		listen(els.collapseAll, 'click', onCollapseAll);
+		listen(els.expandAll, 'click', onExpandAll);
+		bindDragAndDrop();
+
+		if ('IntersectionObserver' in window) {
+			// Where the list end is is read now, not taken from the entry: the entry can be a frame old, and a click or a key repeat
+			// that closed or opened a group in that frame has moved the end far away, so it would add a batch nobody asked for.
+			const observer = new IntersectionObserver(
+				() => {
+					if (hasMoreRows() && listEndIsNear()) guarded(renderNextBatch);
+				},
+				{ rootMargin: `0px 0px ${LIST_END_REACH}px 0px` },
+			);
+			observer.observe(els.listEnd);
+			state.clamps.observer = new IntersectionObserver((entries) => guarded(() => onRowsNear(entries)), { rootMargin: CLAMP_REACH });
+		}
+		if ('ResizeObserver' in window) new ResizeObserver((entries) => guarded(() => onListResize(entries))).observe(els.list);
+	}
+
+	// A file dropped anywhere on the page is opened; the drop zone lights up while one is dragged over the page.
+	function bindDragAndDrop() {
+		const carriesFiles = (event) => event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files');
+		const setDragging = (on) => els.dropZone.classList.toggle('dragging', on);
+		let depth = 0;
+
+		document.addEventListener('dragenter', (event) => {
+			if (!carriesFiles(event)) return;
+			depth += 1;
+			setDragging(true);
+		});
+		document.addEventListener('dragleave', () => {
+			depth = Math.max(0, depth - 1);
+			if (depth === 0) setDragging(false);
+		});
+		document.addEventListener('dragover', (event) => {
+			if (!carriesFiles(event)) return;
+			event.preventDefault();
+			event.dataTransfer.dropEffect = 'copy';
+			setDragging(true);
+		});
+		document.addEventListener('drop', (event) => {
+			if (!carriesFiles(event)) return;
+			event.preventDefault();
+			depth = 0;
+			setDragging(false);
+			const file = event.dataTransfer.files[0];
+			if (file) openFile(file);
+		});
+	}
+
+	// One <option> per key, named by `labels`.
+	function fillSelect(select, keys, labels) {
+		select.replaceChildren(
+			...keys.map((key) => {
+				const option = el('option', '', labels[key]);
+				option.value = key;
+				return option;
+			}),
+		);
+	}
+
+	function init() {
+		const ids = {
+			chooser: 'chooser',
+			dropZone: 'drop-zone',
+			chooseFile: 'choose-file',
+			fileInput: 'file-input',
+			example: 'example',
+			savedFile: 'saved-file',
+			openSaved: 'open-saved',
+			forgetSaved: 'forget-saved',
+			loadMessage: 'load-message',
+			viewer: 'viewer',
+			viewerTitle: 'viewer-title',
+			exampleLabel: 'example-label',
+			summary: 'summary',
+			openAnother: 'open-another',
+			keep: 'keep',
+			keepFile: 'keep-file',
+			keepStatus: 'keep-status',
+			forgetFile: 'forget-file',
+			partialBanner: 'partial-banner',
+			notices: 'notices',
+			empty: 'empty',
+			layout: 'layout',
+			filtersToggle: 'filters-toggle',
+			filters: 'filters',
+			search: 'search',
+			folderOptions: 'folder-options',
+			authorFind: 'author-find',
+			authorOptions: 'author-options',
+			authorNote: 'author-note',
+			kindOptions: 'kind-options',
+			mediaOptions: 'media-options',
+			hasLinks: 'has-links',
+			languageOptions: 'language-options',
+			dateFrom: 'date-from',
+			dateTo: 'date-to',
+			clearFilters: 'clear-filters',
+			results: 'results',
+			resultCount: 'result-count',
+			groupBy: 'group-by',
+			sortBy: 'sort-by',
+			sortReverse: 'sort-reverse',
+			groupActions: 'group-actions',
+			collapseAll: 'collapse-all',
+			expandAll: 'expand-all',
+			groupNote: 'group-note',
+			chips: 'chips',
+			noResults: 'no-results',
+			noResultsClear: 'no-results-clear',
+			list: 'list',
+			listEnd: 'list-end',
+			showMore: 'show-more',
+		};
+		for (const [key, id] of Object.entries(ids)) els[key] = $(id);
+		els.viewerTitle.tabIndex = -1;
+		fillSelect(els.groupBy, L.GROUP_KEYS, GROUP_LABELS);
+		fillSelect(els.sortBy, L.SORT_KEYS, SORT_LABELS);
+		state.options.kind = buildOptions(els.kindOptions, 'checkbox', 'kind', KIND_OPTIONS.map(([value, text]) => ({ value, text })));
+		state.options.media = buildOptions(els.mediaOptions, 'checkbox', 'media', MEDIA_OPTIONS.map(([value, text]) => ({ value, text })));
+		bindEvents();
+		openStored(); // if a file was kept, it opens as soon as it is read
+	}
+
+	init();
+})();

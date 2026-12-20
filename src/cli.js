@@ -7,6 +7,11 @@ import { dirname } from 'node:path';
 import { toApiKey } from './credentials.js';
 import { exportBookmarks } from './exporter.js';
 
+// Where the viewer page for an export lives. It is a Claude artifact, so it only opens for other people once its owner
+// has shared it. If the shared link differs from this one, change it here, and change the copies in README.md too
+// (a test fails if they differ). This is the one place the code reads it from.
+export const VIEWER_URL = 'https://claude.ai/artifact/XKwo75RyE4pefoshuYAhGw';
+
 const HELP = `x-bookmarks-export - save all your X (Twitter) bookmarks, with folders, to one JSON file.
 
 Usage:
@@ -23,6 +28,8 @@ Options:
   --delay <ms>         Pause between requests           (default: 1500)
   --version            Print the version
   --help               Show this help
+
+To browse your export, open the viewer at ${VIEWER_URL} and drop the file on it. It is not uploaded.
 
 If the export cannot be finished (for example X is rate-limiting you), what was fetched is saved to
 <file>.partial.json, which is NOT a complete export. Wait a few minutes and run it again.
@@ -158,6 +165,8 @@ export async function run({ argv, env, getKey, stdout, stderr, createRettiwt, ve
 	if (result.complete) {
 		await writeJson(options.out, result);
 		log(`Saved ${summary} to ${options.out}.`);
+		log(`View your bookmarks: ${VIEWER_URL}`);
+		log(`Drop ${options.out} on that page. It is read in your browser and never uploaded.`);
 		return 0;
 	}
 
