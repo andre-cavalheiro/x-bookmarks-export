@@ -84,11 +84,12 @@ export async function preparePage(browser, origin) {
 	return { context, page, problems, blocked, ownRequests };
 }
 
-// Every request either went to one of the page's own files or was an aborted external image.
-export function networkProblems(blocked, ownRequests, origin, fileBase) {
+// Every request either went to one of the page's own files or was an aborted external image. A one-file page (`openedFile`,
+// its file:// address) has no files of its own: the only request allowed is for the page itself.
+export function networkProblems(blocked, ownRequests, origin, fileBase, openedFile = null) {
 	const found = [];
 	for (const entry of blocked) if (entry.type !== 'image') found.push(`external ${entry.type} request to ${entry.url}`);
-	const allowed = new Set([origin + '/', ...OWN_FILES.map((name) => origin + '/' + name), ...OWN_FILES.map((name) => fileBase + name)]);
+	const allowed = new Set(openedFile !== null ? [openedFile] : [origin + '/', ...OWN_FILES.map((name) => origin + '/' + name), ...OWN_FILES.map((name) => fileBase + name)]);
 	for (const url of ownRequests) if (!allowed.has(url.split('#')[0])) found.push(`request to something other than the page's own files: ${url}`);
 	return found;
 }

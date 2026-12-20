@@ -8,6 +8,9 @@
 // measure.mjs (contrast, focus rings, target sizes and overflow, worked out in the page), timing.mjs (how long the page takes
 // for a change, worked out in the page). A check may call note(text) to print what it measured under its result line.
 // The checks themselves are in scripts/viewer-check/checks-*.mjs by topic, each registered here in order.
+// check(name, run, options): by default a check opens viewer/index.html from the static server (via: 'http'); { via: 'file' }
+// opens it over file://; { open: 'name' } opens instead the one-file page that writeFiles made under that name in `files`, over
+// file:// (a page with the viewer and an export inside), and that page may request nothing but itself.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,12 +26,13 @@ import { accessChecks } from './viewer-check/checks-access.mjs';
 import { clampChecks } from './viewer-check/checks-clamp.mjs';
 import { scaleChecks } from './viewer-check/checks-scale.mjs';
 import { untrustedChecks } from './viewer-check/checks-untrusted.mjs';
+import { embeddedChecks } from './viewer-check/checks-embedded.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
 const checks = [];
-function check(name, run, { via = 'http' } = {}) {
-	checks.push({ name, run, via });
+function check(name, run, { via = 'http', open = null } = {}) {
+	checks.push({ name, run, via, open });
 }
 
 // ---- checks -------------------------------------------------------------------------------------------------------
@@ -42,6 +46,7 @@ accessChecks(check);
 clampChecks(check);
 scaleChecks(check);
 untrustedChecks(check);
+embeddedChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 
@@ -62,16 +67,17 @@ try {
 	tempDir = mkdtempSync(join(tmpdir(), 'viewer-check-'));
 	browser = await chromium.launch();
 	const files = writeFiles(tempDir);
-	for (const { name, run, via } of selected) {
+	for (const { name, run, via, open } of selected) {
 		const prepared = await preparePage(browser, origin);
 		const { context, page, problems, blocked, ownRequests } = prepared;
 		let error = null;
+		const openedFile = open === null ? null : pathToFileURL(files[open]).href; // a whole page, not viewer/index.html
 		const notes = []; // what a check measured, printed under its result line
 		const note = (line) => notes.push(line);
 		try {
 			await withTimeout(
 				(async () => {
-					await page.goto(via === 'file' ? fileBase + 'index.html' : origin + '/');
+					await page.goto(openedFile ?? (via === 'file' ? fileBase + 'index.html' : origin + '/'));
 					await run({ page, files, blocked, ownRequests, origin, problems, note });
 				})(),
 				CHECK_TIMEOUT_MS,
@@ -79,7 +85,7 @@ try {
 		} catch (caught) {
 			error = caught;
 		}
-		const found = [...problems, ...networkProblems(blocked, ownRequests, origin, fileBase)];
+		const found = [...problems, ...networkProblems(blocked, ownRequests, origin, fileBase, openedFile)];
 		await context.close();
 		if (error || found.length > 0) {
 			failed += 1;

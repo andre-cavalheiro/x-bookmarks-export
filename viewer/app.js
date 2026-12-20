@@ -37,6 +37,7 @@
 	const state = {
 		data: null, // the loaded export, from BookmarkLogic.loadExport
 		isExample: false,
+		embedded: false, // the file shown came inside this page (bookmarks.html), not from the chooser: its data script, #embedded-export
 		folderNames: new Map(), // folder id (string) -> name
 		filters: L.emptyFilters(), // the one source of truth for the panel, the chips and the list
 		words: [], // the search words of the filters, for highlighting
@@ -217,10 +218,12 @@
 		return { data };
 	}
 
-	// Shows a file that readExport accepted. `text` is the file as it was read, `kept` whether it is the one stored in this browser.
-	function showFile(data, { isExample = false, text = null, kept = false } = {}) {
+	// Shows a file that readExport accepted. `text` is the file as it was read, `kept` whether it is the one stored in this browser,
+	// `embedded` whether it came inside this page.
+	function showFile(data, { isExample = false, text = null, kept = false, embedded = false } = {}) {
 		state.data = data;
 		state.isExample = isExample;
+		state.embedded = embedded;
 		state.fileText = isExample ? null : text;
 		state.kept = kept && !isExample;
 		state.keepOp += 1;
@@ -241,6 +244,7 @@
 
 	function showChooser() {
 		state.data = null;
+		state.embedded = false; // whatever is chosen next is not the embedded file
 		state.fileText = null;
 		state.kept = false; // the file stays stored; it is just no longer the one on screen
 		state.keepOp += 1;
@@ -271,6 +275,7 @@
 	function renderHeader() {
 		const { meta, folders, items } = state.data;
 		els.exampleLabel.hidden = !state.isExample;
+		els.embeddedLabel.hidden = !state.embedded;
 		const parts = [plural(items.length, 'bookmark', 'bookmarks'), plural(folders.length, 'folder', 'folders')];
 		const exported = L.formatUtcDate(meta.exportedAt);
 		if (exported !== '') parts.push(`exported ${exported}`);
@@ -309,9 +314,10 @@
 		}
 	}
 
-	// The keep control follows state: shown for a file of the user's own, ticked and with its status while that file is the stored one.
+	// The keep control follows state: shown for a file of the user's own (not the example, not the file embedded in this page, which
+	// is already in the page), ticked and with its status while that file is the stored one.
 	function renderKeep() {
-		els.keep.hidden = Store === undefined || state.isExample || state.fileText === null;
+		els.keep.hidden = Store === undefined || state.isExample || state.embedded || state.fileText === null;
 		els.keepFile.checked = state.kept;
 		els.keepStatus.textContent = state.kept ? 'Saved in this browser.' : '';
 		els.forgetFile.hidden = !state.kept;
@@ -368,6 +374,37 @@
 			}
 			showFile(read.data, { text, kept: true });
 		});
+	}
+
+	// ---- the file embedded in this page -----------------------------------------------------------------------------
+	// bookmarks.html (src/viewer-html.js) carries its export in a data script element (type application/json, id embedded-export).
+	// Its text is read with textContent and parsed as JSON, never run or put on the page as markup, and goes through the same
+	// readExport and showFile as a chosen file. Returns false when the page has no such element (viewer/index.html on its own):
+	// then the chooser stays, as it always was. When there is one, the chooser is not shown unless the data cannot be used.
+
+	function openEmbedded() {
+		const script = $('embedded-export');
+		if (script === null) return false;
+		guarded(() => {
+			const content = script.textContent;
+			let parsed;
+			try {
+				parsed = JSON.parse(content);
+			} catch {
+				showMessage("The data embedded in this page is not valid JSON, so it can't be shown. Choose the bookmarks.json file the tool created.");
+				return;
+			}
+			const read = readExport(parsed);
+			if (read.data === undefined) showMessage(read.message);
+			else showFile(read.data, { text: content, embedded: true });
+		});
+		return true;
+	}
+
+	// Whether a file is kept in this browser, for the chooser's "A file is saved" line, without opening it (the embedded file is shown instead).
+	async function noteStored() {
+		const text = await storage('load', null);
+		guarded(() => setStored(typeof text === 'string'));
 	}
 
 	// ---- list -------------------------------------------------------------------------------------------------------
@@ -1202,6 +1239,7 @@
 			viewer: 'viewer',
 			viewerTitle: 'viewer-title',
 			exampleLabel: 'example-label',
+			embeddedLabel: 'embedded-label',
 			summary: 'summary',
 			openAnother: 'open-another',
 			keep: 'keep',
@@ -1249,7 +1287,8 @@
 		state.options.kind = buildOptions(els.kindOptions, 'checkbox', 'kind', KIND_OPTIONS.map(([value, text]) => ({ value, text })));
 		state.options.media = buildOptions(els.mediaOptions, 'checkbox', 'media', MEDIA_OPTIONS.map(([value, text]) => ({ value, text })));
 		bindEvents();
-		openStored(); // if a file was kept, it opens as soon as it is read
+		if (openEmbedded()) noteStored(); // the file in this page is shown, not one that was kept
+		else openStored(); // if a file was kept, it opens as soon as it is read
 	}
 
 	init();

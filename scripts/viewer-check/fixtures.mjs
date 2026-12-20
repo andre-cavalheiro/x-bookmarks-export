@@ -3,6 +3,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadLogic } from '../../test-helpers/load-logic.js';
 import { makeExport } from '../../test-helpers/synthetic-export.js';
+import { buildViewerHtml } from '../../src/viewer-html.js';
+import { VIEWER_DIR } from './browser.mjs';
 
 export const logic = loadLogic(); // the checks work out what the page should show with logic.js, in Node, not by reading the page back
 
@@ -273,6 +275,34 @@ function untrustedExport() {
 	};
 }
 
+// ---- the embedded pages -------------------------------------------------------------------------------------------
+
+// Text that would break a page if it were put into it as markup, or into the data script unescaped: it closes the script,
+// tries to run code from an image, opens a comment, holds a real U+2028 (a line break in older JavaScript) and a data: address.
+export const HOSTILE_TEXT = '</script><img src=x onerror=alert(1)><!-- \u2028 data:text/html,x';
+export const HOSTILE_SECOND_TEXT = '<script>alert(2)</script> <!-- never closed \u2029 ]]> javascript:alert(3)';
+export const HOSTILE_FOLDER = '</script><b>Folder</b>';
+export const NOT_AN_EXPORT = { hello: 'world', items: [1, 2, 3] }; // valid JSON that is no export: as a chosen file and as embedded data
+export const PARTIAL_MESSAGE = 'Rate limited by X after 40 bookmarks.';
+function hostileEmbeddedExport() {
+	const by = { userName: 'hostile', fullName: 'Hostile Person' };
+	const post = (id, position, fullText, more = {}) => ({ id, position, fullText, tweetBy: by, createdAt: '2024-03-05T10:00:00.000Z', lang: 'en', ...more });
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [{ id: '801', name: HOSTILE_FOLDER }],
+		bookmarks: [post('h1', 0, HOSTILE_TEXT, { folderIds: ['801'] }), post('h2', 1, HOSTILE_SECOND_TEXT), post('h3', 2, 'An ordinary post after the hostile ones.')],
+	};
+}
+
+// The one-file page for an export, built the way the tool builds bookmarks.html.
+const viewerPage = (exported) => buildViewerHtml({ viewerDir: VIEWER_DIR, exportText: JSON.stringify(exported) });
+
+// The same page with the data script's content replaced by text that is not JSON (the builder itself refuses to write such a page).
+const DATA_SCRIPT = /(<script type="application\/json" id="embedded-export">)[\s\S]*?(<\/script>)/;
+const withBrokenData = (page) => page.replace(DATA_SCRIPT, (_, open, close) => `${open}{"bookmarks": [ {"id": "1", ${close}`);
+
 export function writeFiles(dir) {
 	const write = (name, content) => {
 		const path = join(dir, name);
@@ -281,7 +311,7 @@ export function writeFiles(dir) {
 	};
 	const partial = makeExport({ count: 40, seed: 3 });
 	partial.complete = false;
-	partial.errors = [{ phase: 'bookmarks', message: 'Rate limited by X after 40 bookmarks.' }];
+	partial.errors = [{ phase: 'bookmarks', message: PARTIAL_MESSAGE }];
 	return {
 		big: write('big.json', BIG),
 		small: write('small.json', SMALL),
@@ -300,8 +330,14 @@ export function writeFiles(dir) {
 		partial: write('partial.json', partial),
 		newer: write('newer.json', { ...makeExport({ count: 30, seed: 4 }), schemaVersion: 2 }),
 		invalidJson: write('broken.json', '{"bookmarks": [ {"id": "1", '),
-		notExport: write('not-export.json', { hello: 'world', items: [1, 2, 3] }),
+		notExport: write('not-export.json', NOT_AN_EXPORT),
 		allInvalid: write('all-invalid.json', { schemaVersion: 1, complete: true, bookmarks: [1, 'two', { fullText: 'no id' }] }),
 		empty: write('empty.json', { schemaVersion: 1, complete: true, exportedAt: '2026-12-20T09:30:00.000Z', folders: [], bookmarks: [] }),
+		// whole pages, each opened by a check with { open: <name> }
+		embedded: write('embedded.html', viewerPage(SMALL)),
+		embeddedPartial: write('embedded-partial.html', viewerPage(partial)),
+		embeddedHostile: write('embedded-hostile.html', viewerPage(hostileEmbeddedExport())),
+		embeddedNotExport: write('embedded-not-export.html', viewerPage(NOT_AN_EXPORT)),
+		embeddedBroken: write('embedded-broken.html', withBrokenData(viewerPage(SMALL))),
 	};
 }
