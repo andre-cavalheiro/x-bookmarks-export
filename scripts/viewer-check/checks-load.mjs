@@ -181,7 +181,7 @@ export function loadChecks(check) {
 		const after = await long.locator('.post-text').first().evaluate((node) => node.clientHeight);
 		assert(after > before * 5, `text did not expand (${before}px -> ${after}px)`);
 		const shortTexts = await page.evaluate(() =>
-			[...document.querySelectorAll('#list .bookmark > .post-body > .post-text')]
+			[...document.querySelectorAll('#list .bookmark > .card > .card-main > .post-body > .post-text')]
 				.filter((node) => node.textContent.length < 80)
 				.map((node) => node.parentElement.querySelector(':scope > .text-toggle')?.checkVisibility() ?? false),
 		);
