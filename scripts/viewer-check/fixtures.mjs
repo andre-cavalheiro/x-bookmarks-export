@@ -177,6 +177,45 @@ function exactExport() {
 	return { schemaVersion: 1, complete: true, exportedAt: '2026-12-20T09:30:00.000Z', folders, bookmarks };
 }
 
+// Cards (checks-cards.mjs): a full post (verified author with a handle X allows, counts of every kind including a zero and a
+// missing one, a folder, photos and a link), the minimal bookmark (an id and nothing else), an author whose handle is not one X
+// allows and whose text holds markup and data:/javascript: addresses, an older post by an unverified author, and texts of exactly
+// eight and of nine lines (one fits the fold, the other does not). Dates: k1 in the current year (UTC), k4 in 2023.
+export const CARD_IDS = { full: '1790000000000000201', minimal: 'k2', hostile: '1790000000000000203', older: '1790000000000000204', eight: 'k5', nine: 'k6' };
+export const CARD_YEAR = new Date().getUTCFullYear();
+export const CARD_HOSTILE_TEXT = '<b>bold</b> <img src=x onerror=alert(1)> data:text/html,<script>alert(1)</script> javascript:alert(1) https://example.com/ok';
+const lines = (count) => Array.from({ length: count }, (_, i) => `Line ${i + 1}`).join('\n');
+export const CARD_FOLDER = { id: '901', name: 'Card folder' };
+export function cardsExport() {
+	const post = (id, position, fullText, tweetBy, more = {}) => ({ id, position, fullText, ...(tweetBy === undefined ? {} : { tweetBy }), ...more });
+	const alice = { userName: 'Alice_B', fullName: 'Alice Archer', isVerified: true };
+	const plain = { userName: 'plain_writer', fullName: 'Plain Writer', isVerified: false };
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [CARD_FOLDER],
+		bookmarks: [
+			post(CARD_IDS.full, 0, 'A full post with https://example.com/page in it.', alice, {
+				url: `https://x.com/Alice_B/status/${CARD_IDS.full}`,
+				createdAt: `${CARD_YEAR}-03-05T10:00:00.000Z`,
+				replyCount: 87,
+				retweetCount: 1234,
+				likeCount: 0,
+				viewCount: 48200,
+				folderIds: [CARD_FOLDER.id],
+				media: [{ type: 'photo', url: 'https://pbs.twimg.com/media/a.jpg' }, { type: 'photo', url: 'https://pbs.twimg.com/media/b.jpg' }],
+				entities: { urls: ['https://example.com/page'] },
+			}),
+			{ id: CARD_IDS.minimal, position: 1 },
+			post(CARD_IDS.hostile, 2, CARD_HOSTILE_TEXT, { userName: 'x/../evil', fullName: 'Evil Person' }, { createdAt: '2024-01-02T03:04:05.000Z' }),
+			post(CARD_IDS.older, 3, 'An older post.', plain, { createdAt: '2023-12-14T23:30:00.000Z', likeCount: 3400000, bookmarkCount: 12 }),
+			post(CARD_IDS.eight, 4, lines(8), plain, { createdAt: '2024-01-02T03:04:05.000Z' }),
+			post(CARD_IDS.nine, 5, lines(9), plain, { createdAt: '2024-01-02T03:04:05.000Z' }),
+		],
+	};
+}
+
 // ---- the scale files ----------------------------------------------------------------------------------------------
 
 export const SCALE_COUNT = 5000;
@@ -324,6 +363,7 @@ export function writeFiles(dir) {
 		clampFar: write('clamp-far.json', clampFarExport()),
 		clampWide: write('clamp-wide.json', clampWideExport()),
 		exact: write('exact.json', exactExport()),
+		cards: write('cards.json', cardsExport()),
 		scale: write('scale.json', SCALE),
 		pathological: write('pathological.json', pathologicalExport()),
 		untrusted: write('untrusted.json', untrustedExport()),

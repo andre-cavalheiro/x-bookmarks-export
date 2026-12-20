@@ -28,6 +28,7 @@ import { scaleChecks } from './viewer-check/checks-scale.mjs';
 import { untrustedChecks } from './viewer-check/checks-untrusted.mjs';
 import { embeddedChecks } from './viewer-check/checks-embedded.mjs';
 import { themeChecks } from './viewer-check/checks-themes.mjs';
+import { cardChecks } from './viewer-check/checks-cards.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
@@ -49,6 +50,7 @@ scaleChecks(check);
 untrustedChecks(check);
 embeddedChecks(check);
 themeChecks(check);
+cardChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 
