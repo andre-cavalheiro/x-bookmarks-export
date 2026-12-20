@@ -1,5 +1,4 @@
-/* Layout idea: one calm reading column, like a well-kept notebook, with the filters in a quiet margin beside it;
-   posts are separated by hairlines, not boxed. */
+/* Layout idea: X's timeline, a centred column of posts separated by hairlines, with the filters in a quiet margin beside it. */
 
 :root {
 	--font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
@@ -252,7 +251,7 @@ mark {
 	font-size: 0.95rem;
 }
 
-.actions {
+#drop-zone .actions {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0.75rem;
@@ -392,10 +391,13 @@ mark {
 	font-size: 0.95rem;
 }
 
+/* The results are a centred column about 600px wide, as X's timeline: centred in the room beside the filter panel, and on a narrow
+   screen, where the panel sits above, in the page. */
 #results {
 	flex: 1 1 0;
 	min-width: 0;
-	max-width: 46rem;
+	max-width: 37.5rem;
+	margin-inline: auto;
 }
 
 #filters fieldset {
@@ -708,45 +710,55 @@ mark {
 	white-space: nowrap;
 }
 
-/* content-visibility clips painting at the padding box, so the row reaches 6px past the column on each side to leave
-   room for focus rings ("Open on X", "Show more", a link at the start of a line); the hairline is drawn 6px in from
-   each side, so it stays exactly as wide as the column. */
+/* ---- cards ------------------------------------------------------------------------------------------------------- */
+
+/* Each bookmark as X draws a post: the avatar in a 40px column, everything else beside it, cards separated by hairlines
+   across the whole column. content-visibility clips painting at the padding box; the 16px padding leaves room for the focus
+   rings of the links and buttons at the card's edges. */
 .bookmark {
-	padding: 1.1rem 6px;
-	margin-inline: -6px;
-	background: linear-gradient(var(--line), var(--line)) center bottom / calc(100% - 12px) 1px no-repeat;
+	padding: 0.75rem 1rem;
+	background: linear-gradient(var(--line), var(--line)) center bottom / 100% 1px no-repeat;
 	content-visibility: auto;
 	contain-intrinsic-size: auto 11rem;
 }
 
+/* A faint background under the pointer, as on X. Not in Lights Out, where --muted text is only just 4.5:1 on black and any tint
+   would take it under. */
+.bookmark:hover {
+	background-color: color-mix(in srgb, var(--ink) 3%, var(--paper));
+}
+
+:root[data-theme='lights-out'] .bookmark:hover {
+	background-color: transparent;
+}
+
 .repost-label {
-	margin: 0 0 0.4rem;
-	font-size: 0.8rem;
-	font-weight: 600;
-	letter-spacing: 0.03em;
-	text-transform: uppercase;
+	margin: 0 0 0.25rem;
+	padding-left: 3.25rem; /* in line with the text, past the avatar column */
+	font-size: 0.8125rem;
+	font-weight: 700;
+	line-height: 1rem;
 	color: var(--muted);
 }
 
-.byline {
-	display: flex;
-	align-items: center;
-	gap: 0.6rem;
+.card {
+	display: grid;
+	grid-template-columns: 2.5rem minmax(0, 1fr);
+	column-gap: 0.75rem;
 }
 
 .avatar {
 	--avatar-hue: 210;
 	position: relative;
-	flex: none;
 	display: grid;
 	place-items: center;
-	width: 2.25rem;
-	height: 2.25rem;
+	width: 2.5rem;
+	height: 2.5rem;
 	border-radius: 50%;
 	overflow: hidden;
 	background: hsl(var(--avatar-hue) 38% 34%);
 	color: #fff;
-	font-size: 0.85rem;
+	font-size: 0.9rem;
 	font-weight: 600;
 	letter-spacing: 0.02em;
 	line-height: 1;
@@ -760,50 +772,94 @@ mark {
 	object-fit: cover;
 }
 
-.who {
+.card-main {
+	min-width: 0;
+}
+
+/* Name, check, @handle · date on one line while they fit; "Open on X" at the end of it. Long names wrap rather than being cut,
+   so a highlighted word in them is never hidden. */
+.card-head {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 0 0.5rem;
-	min-width: 0;
-	flex: 1;
+	gap: 0 0.25rem;
+	font-size: 0.9375rem;
+	line-height: 1.25rem;
 }
 
 .author-name {
-	font-weight: 600;
+	font-weight: 700;
 	overflow-wrap: anywhere;
+	min-width: 0;
+}
+
+a.author-name {
+	color: var(--ink);
+	text-decoration: none;
+}
+
+a.author-name:hover,
+a.post-date:hover {
+	text-decoration: underline;
+}
+
+.verified {
+	flex: none;
+	align-self: center;
+	width: 1.125rem;
+	height: 1.125rem;
+}
+
+.verified path:first-child {
+	fill: var(--accent-text);
+}
+
+.verified path:last-child {
+	fill: none;
+	stroke: var(--paper);
+	stroke-width: 2.2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
 .handle,
 .post-date {
 	color: var(--muted);
-	font-size: 0.9rem;
 	overflow-wrap: anywhere;
+	min-width: 0;
 }
 
 .post-date {
+	text-decoration: none;
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
 
+.post-date::before {
+	content: '·' / ''; /* the separator X puts before the date; nothing for a screen reader */
+	display: inline-block; /* not underlined with the link */
+	margin-right: 0.25rem;
+}
+
 .open-link {
-	flex: none;
-	font-size: 0.9rem;
+	margin-left: auto;
+	padding-left: 0.5rem;
+	font-size: 0.875rem;
 	text-decoration: none;
-	padding: 0.1rem 0;
 }
 
 .open-link:hover {
 	text-decoration: underline;
 }
 
-.post-body,
-.quoted-body {
-	margin-top: 0.5rem;
+.post-body {
+	margin-top: 0.125rem;
 }
 
 .post-text {
 	margin: 0;
-	max-width: 65ch;
+	font-size: 0.9375rem;
+	line-height: 1.25rem;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -811,8 +867,8 @@ mark {
 .post-text.clamped {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 6;
-	line-clamp: 6;
+	-webkit-line-clamp: 8;
+	line-clamp: 8;
 	overflow: hidden;
 }
 
@@ -823,7 +879,7 @@ mark {
 
 .text-toggle {
 	font: inherit;
-	font-size: 0.9rem;
+	font-size: 0.9375rem;
 	color: var(--accent-text);
 	background: none;
 	border: 0;
@@ -836,11 +892,18 @@ mark {
 	text-decoration: underline;
 }
 
+.media-slot:empty,
+.quote-slot:empty,
+.chips:empty,
+.badges:empty {
+	display: none;
+}
+
 .quoted {
 	margin-top: 0.75rem;
 	padding: 0.6rem 0.85rem;
 	border: 1px solid var(--line);
-	border-radius: 8px;
+	border-radius: 16px;
 	font-size: 0.92rem;
 }
 
@@ -855,11 +918,52 @@ mark {
 	margin-top: 0.25rem;
 }
 
+/* The action row: read-only, in the secondary colour, spread across the card as on X. It is a fifth of a card's elements, so it
+   is laid out only when it is near the screen: the clamp measuring lays out the cards within a few screens of it, and without
+   this their action rows would be laid out with them (measured: about a third more layout time for each batch of 100). */
+.actions {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 1.25rem;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0.25rem 0.5rem;
+	max-width: 27rem;
+	margin: 0.75rem 0 0;
+	padding: 0;
+	list-style: none;
+	color: var(--muted);
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+}
+
+.action {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+}
+
+.icon {
+	flex: none;
+	width: 1.125rem;
+	height: 1.125rem;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.6;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.num {
+	font-variant-numeric: tabular-nums;
+}
+
+.chips,
 .badges {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0.4rem;
-	margin-top: 0.75rem;
+	margin-top: 0.6rem;
 }
 
 .badge,
@@ -883,16 +987,6 @@ mark {
 	border: 1px solid transparent;
 }
 
-.counts {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.25rem 1.1rem;
-	margin: 0.6rem 0 0;
-	color: var(--muted);
-	font-size: 0.85rem;
-	font-variant-numeric: tabular-nums;
-}
-
 #list-end {
 	display: flex;
 	justify-content: center;
@@ -913,10 +1007,6 @@ mark {
 		position: static;
 		max-height: none;
 		overflow-y: visible;
-	}
-
-	#results {
-		max-width: none;
 	}
 
 	#filters-toggle {
@@ -949,23 +1039,32 @@ mark {
 		align-items: center;
 	}
 
+	/* The name and the date are links too: as tall as the rest, with the header's words centred on its line. */
+	.card-head {
+		align-items: center;
+	}
+
+	a.author-name,
+	a.post-date {
+		padding-block: 0.75rem;
+	}
+
 	.options.scroll {
 		max-height: 16rem;
+	}
+}
+
+/* On paper every card is laid out (content-visibility would leave the ones far from the screen empty) and kept whole on a page. */
+@media print {
+	.bookmark {
+		content-visibility: visible;
+		break-inside: avoid;
 	}
 }
 
 @media (max-width: 400px) {
 	h1 {
 		font-size: 1.5rem;
-	}
-
-	.byline {
-		flex-wrap: wrap;
-	}
-
-	.open-link {
-		flex-basis: 100%;
-		padding-left: 2.85rem;
 	}
 
 	#drop-zone {

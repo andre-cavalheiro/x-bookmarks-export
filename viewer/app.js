@@ -1,9 +1,10 @@
 // The viewer's DOM layer: loading a file, the header, the filter panel and the bookmark list. All the data work is
 // done by BookmarkLogic (logic.js); this file only turns its results into elements. Nothing from a file or from the
 // example data is ever put on the page as markup: text goes in with textContent or text nodes (search matches are
-// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text and
-// the "Open on X" address from BookmarkLogic.openOnXUrl, which only ever points at x.com or twitter.com. The only network
-// the page causes is picture loads, and only from the hosts BookmarkLogic.avatarUrl allows.
+// <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text, the
+// post's address from BookmarkLogic.openOnXUrl (the date and "Open on X"), which only ever points at x.com or twitter.com, and
+// the author's profile from BookmarkLogic.profileUrl (the name), only for a handle X allows. Icons are SVG elements built
+// here, never markup. The only network the page causes is picture loads, and only from the hosts BookmarkLogic.avatarUrl allows.
 (function () {
 	'use strict';
 
@@ -61,7 +62,7 @@
 		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
 		images: { failures: 0, disabled: false },
 		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
-		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the six-line clamp"
+		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the eight-line clamp"
 	};
 
 	const $ = (id) => document.getElementById(id);
@@ -94,17 +95,6 @@
 	const plural = (count, one, many) => `${NUMBER.format(count)} ${count === 1 ? one : many}`;
 	const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 	const asString = (value) => (typeof value === 'string' ? value : '');
-
-	// "1.2k", "3.4M": one decimal below 100 of a unit, none above.
-	function compactNumber(value) {
-		if (value < 1000) return NUMBER.format(value);
-		for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) {
-			const scaled = value / size;
-			const rounded = scaled >= 99.95 ? Math.round(scaled) : Math.round(scaled * 10) / 10;
-			if (rounded >= 1) return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}${suffix}`;
-		}
-		return NUMBER.format(value);
-	}
 
 	// Up to two letters: the first letters of the first two words of the name, else the handle's first letter, else "?".
 	function initials(name, handle) {
@@ -269,7 +259,9 @@
 		state.filtersOpen = false;
 		refreshResults(facets); // the filters are still the empty ones that buildPanel counted for: the facets are not counted again
 		window.scrollTo(0, 0);
-		els.viewerTitle.focus({ preventScroll: true });
+		// Focus goes to the title, so a screen reader starts reading the new screen there. Not for the file embedded in this page: it is
+		// shown as the page opens, where the reader starts at the top anyway, and a focus ring around the title would greet everyone.
+		if (!state.embedded) els.viewerTitle.focus({ preventScroll: true });
 	}
 
 	// ---- header -----------------------------------------------------------------------------------------------------
@@ -533,49 +525,141 @@
 		renderNextBatch();
 	}
 
-	// ---- rows -------------------------------------------------------------------------------------------------------
+	// ---- cards ------------------------------------------------------------------------------------------------------
+	// Each bookmark is a card as X draws a post: the avatar in its own column, then the header (name, check, @handle, date, "Open
+	// on X"), the text, a place for media and for the quoted post, the read-only action row, and this tool's folder chips and media
+	// badges. The class names and their nesting are what the later steps (media, quotes, avatars) and the browser checks rely on.
+
+	const SVG_NS = 'http://www.w3.org/2000/svg';
+
+	// A decorative icon drawn for this page on a 24x24 grid: hidden from screen readers (the words next to it say what it is).
+	// Made once; each card gets a clone (cloneNode is far cheaper than building the paths again for every row).
+	function makeIcon(className, ...paths) {
+		const svg = document.createElementNS(SVG_NS, 'svg');
+		svg.setAttribute('class', className);
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.setAttribute('focusable', 'false');
+		for (const d of paths) {
+			const path = document.createElementNS(SVG_NS, 'path');
+			path.setAttribute('d', d);
+			svg.append(path);
+		}
+		return svg;
+	}
+
+	// The action row, in X's order: [data-kind, the field of the post, one, many].
+	const ACTIONS = [
+		['reply', 'replyCount', 'reply', 'replies'],
+		['repost', 'retweetCount', 'repost', 'reposts'],
+		['like', 'likeCount', 'like', 'likes'],
+		['views', 'viewCount', 'view', 'views'],
+		['bookmark', 'bookmarkCount', 'bookmark', 'bookmarks'],
+	];
+	// One path for each icon: every element in a card costs layout time, and there are five icons on each of thousands of cards.
+	const ICONS = {
+		reply: makeIcon('icon', 'M4.5 6a2.5 2.5 0 0 1 2.5-2.5h10A2.5 2.5 0 0 1 19.5 6v7.5A2.5 2.5 0 0 1 17 16h-6.5l-4.5 4v-4A1.5 1.5 0 0 1 4.5 14.5z'),
+		repost: makeIcon('icon', 'M7 3.5 4 6.5l3 3M4 6.5h10.5a3 3 0 0 1 3 3V12M17 20.5l3-3-3-3M20 17.5H9.5a3 3 0 0 1-3-3V12'),
+		like: makeIcon('icon', 'M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z'),
+		views: makeIcon('icon', 'M5 20v-6M10 20V5M15 20v-9M20 20v-4'),
+		bookmark: makeIcon('icon', 'M6.5 3.5h11v17L12 16.5l-5.5 4z'),
+	};
+	// A round badge with a tick: the disc is filled, the tick drawn in the page colour over it.
+	const VERIFIED = makeIcon('verified', 'M12 2.5a9.5 9.5 0 1 0 0 19 9.5 9.5 0 0 0 0-19z', 'M7.8 12.2l2.8 2.8 5.6-6');
+
+	// Sets the attributes every link to X has: it opens in a new tab and tells X nothing about this page.
+	function linkTo(link, url) {
+		link.href = url;
+		link.target = '_blank';
+		link.rel = 'noopener noreferrer';
+		return link;
+	}
 
 	function renderRow(item) {
 		const x = item.x;
 		const row = el('article', 'bookmark');
 		row.dataset.id = String(item.id);
 		if (x.kinds.includes('repost')) row.append(el('p', 'repost-label', 'Reposted'));
-		row.append(renderByline(item), renderText(x.text, 'post-body'));
-		if (isObject(x.post.quoted)) row.append(renderQuoted(x.post.quoted, x.quotedText));
-		const badges = renderBadges(item);
-		if (badges.childElementCount > 0) row.append(badges);
-		const counts = renderCounts(x.post);
-		if (counts.childElementCount > 0) row.append(counts);
+		const tweetBy = isObject(x.post.tweetBy) ? x.post.tweetBy : {};
+		const main = el('div', 'card-main');
+		const quote = el('div', 'quote-slot');
+		if (isObject(x.post.quoted)) quote.append(renderQuoted(x.post.quoted, x.quotedText));
+		main.append(renderHead(item, tweetBy), renderText(x.text, 'post-body'), el('div', 'media-slot'), quote, renderActions(x.post), renderChips(item), renderBadges(item));
+		const card = el('div', 'card');
+		card.append(renderAvatar(x.authorName, x.handle, tweetBy.profileImage), main);
+		row.append(card);
 		return row;
 	}
 
-	function renderByline(item) {
+	// Name (a link to the profile on X only when the handle is one X allows), the check for a verified account, @handle, the date
+	// (a link to the post, when the post has an address on X) and "Open on X".
+	function renderHead(item, tweetBy) {
 		const x = item.x;
-		const tweetBy = isObject(x.post.tweetBy) ? x.post.tweetBy : {};
 		const userName = asString(tweetBy.userName);
-		const byline = el('header', 'byline');
-		byline.append(renderAvatar(x.authorName, x.handle, tweetBy.profileImage));
-
-		const who = el('div', 'who');
-		who.append(x.authorName === '' ? el('span', 'author-name', 'Unknown author') : markedSpan('author-name', x.authorName));
-		if (userName !== '' && L.normalize(userName) !== L.normalize(x.authorName)) who.append(markedSpan('handle', `@${userName}`));
-		if (x.ts !== null) {
-			const time = el('time', 'post-date', L.formatUtcDate(x.ts));
-			time.dateTime = new Date(x.ts).toISOString();
-			who.append(time);
+		const head = el('header', 'card-head');
+		const profile = L.profileUrl(userName); // null unless the handle is 1 to 15 letters, digits and underscores
+		if (x.authorName === '') head.append(el('span', 'author-name', 'Unknown author'));
+		else if (profile === null) head.append(markedSpan('author-name', x.authorName));
+		else {
+			const name = linkTo(el('a', 'author-name'), profile);
+			appendMarked(name, x.authorName, 0, marksFor(x.authorName));
+			head.append(name);
 		}
-		byline.append(who);
+		if (tweetBy.isVerified === true) head.append(VERIFIED.cloneNode(true), el('span', 'visually-hidden', 'Verified account'));
+		if (userName !== '') head.append(markedSpan('handle', `@${userName}`));
 
 		const url = L.openOnXUrl([x.post.url, item.url], x.post.id); // an address from the file only if it is on x.com or twitter.com
-		if (url !== null) {
-			const open = el('a', 'open-link', 'Open on X');
-			open.href = url;
-			open.target = '_blank';
-			open.rel = 'noopener noreferrer';
-			open.setAttribute('aria-label', `Open on X: post by ${x.authorName || 'unknown author'}`);
-			byline.append(open);
+		if (x.ts !== null) {
+			const iso = new Date(x.ts).toISOString();
+			const date = el(url === null ? 'span' : 'a', 'post-date', L.formatCardDate(x.ts));
+			if (url !== null) linkTo(date, url);
+			date.title = `${L.formatUtcDate(x.ts)}, ${iso.slice(11, 16)} UTC`; // the full date and time: the short one leaves out the time, and the year in this one
+			head.append(date);
 		}
-		return byline;
+		if (url !== null) {
+			const open = linkTo(el('a', 'open-link', 'Open on X'), url);
+			open.setAttribute('aria-label', `Open on X: post by ${x.authorName || 'unknown author'}`);
+			head.append(open);
+		}
+		return head;
+	}
+
+	// The action row with its five icons, made once; each card gets a copy (one cloneNode, not twenty-odd elements made one by one).
+	const ACTION_ROW = (() => {
+		const list = el('ul', 'actions');
+		list.setAttribute('aria-label', 'Post statistics');
+		for (const [kind] of ACTIONS) {
+			const action = el('li', 'action');
+			action.dataset.kind = kind;
+			action.append(ICONS[kind]);
+			list.append(action);
+		}
+		return list;
+	})();
+
+	// Reply, repost, like, views and bookmark, read-only, each an icon and X's short count ("1.2K"). A missing or zero count shows
+	// no number, as on X. The short count is hidden from screen readers, which hear the exact one ("1,234 likes") instead; an
+	// action with no count is hidden from them altogether, and so is the row when no action has one.
+	function renderActions(post) {
+		const list = ACTION_ROW.cloneNode(true);
+		let counted = 0;
+		ACTIONS.forEach(([, field, one, many], i) => {
+			const action = list.children[i];
+			const value = post[field];
+			const shown = L.formatCount(value); // '' for a missing, zero or unreadable count
+			if (shown === '') {
+				action.setAttribute('aria-hidden', 'true');
+				return;
+			}
+			const exact = plural(Math.floor(value), one, many);
+			const num = el('span', 'num', shown);
+			num.setAttribute('aria-hidden', 'true');
+			action.title = exact;
+			action.append(num, el('span', 'visually-hidden', exact));
+			counted += 1;
+		});
+		if (counted === 0) list.setAttribute('aria-hidden', 'true');
+		return list;
 	}
 
 	// Initials on a coloured disc; the real picture goes on top if it loads. Pictures from other sites are blocked in
@@ -608,34 +692,36 @@
 		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
 	}
 
-	// The post text, clamped to six lines, with a "Show more" toggle that stays hidden until measureClamps finds the text really
-	// overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters, the width
+	// The post text, clamped to eight lines (styles.css), with a "Show more" toggle that stays hidden until measureClamps finds the
+	// text really overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters, the width
 	// of the column and the size of the text, so no length can say a text fits.
 	function renderText(text, className) {
 		const body = el('div', className);
 		const paragraph = el('p', 'post-text');
 		appendLinkified(paragraph, text);
 		body.append(paragraph);
+		body.hidden = text === ''; // a post with no text (only media, or nothing at all) takes no room
 		if (text !== '') {
 			paragraph.classList.add('clamped');
 			const toggle = el('button', 'text-toggle', 'Show more');
 			toggle.type = 'button';
 			toggle.hidden = true;
-			toggle.setAttribute('aria-expanded', 'false');
-			listen(toggle, 'click', onToggleText);
+			toggle.setAttribute('aria-expanded', 'false'); // its clicks are handled for the whole list, by onListClick
 			body.append(toggle);
 		}
 		return body;
 	}
 
-	function onToggleText(event) {
-		const toggle = event.currentTarget;
+	// One listener for the whole list rather than one for each row: a click on a "Show more" or "Show less" opens or closes its text.
+	function onListClick(event) {
+		const toggle = event.target.closest('.text-toggle');
+		if (toggle === null || !els.list.contains(toggle)) return;
 		toggle.dataset.chosen = 'true'; // the reader decided: a search match no longer opens this text
 		setTextOpen(toggle, toggle.getAttribute('aria-expanded') !== 'true');
 	}
 
-	// ---- the six-line clamp -----------------------------------------------------------------------------------------
-	// Whether a text overflows six lines is measured at the width it is shown at: when its row first comes near the screen
+	// ---- the eight-line clamp ---------------------------------------------------------------------------------------
+	// Whether a text overflows eight lines is measured at the width it is shown at: when its row first comes near the screen
 	// (rows far off are not laid out, because of content-visibility), and again, for the rows near the screen, when the
 	// list's width changes. A text with a search match hidden by the clamp opens, unless the reader chose with its toggle.
 
@@ -699,13 +785,13 @@
 		});
 	}
 
-	// Whether the text has search matches and every one of them lies below its sixth line. A text is opened for a match only
-	// when that is so: while some match is in the six lines shown, the reader can see one already.
+	// Whether the text has search matches and every one of them lies below its last line shown (the eighth). A text is opened for
+	// a match only when that is so: while some match is in the lines shown, the reader can see one already.
 	function allMatchesHidden(paragraph) {
 		const marks = paragraph.querySelectorAll('mark');
 		if (marks.length === 0) return false;
 		const bottom = paragraph.getBoundingClientRect().top + paragraph.clientHeight;
-		// A match is below when its first line is: one that starts on line six and runs on is seen. One with no box counts as seen.
+		// A match is below when its first line is: one that starts on the last line shown and runs on is seen. One with no box counts as seen.
 		return [...marks].every((mark) => (mark.getClientRects()[0]?.bottom ?? -Infinity) > bottom + 1);
 	}
 
@@ -743,6 +829,8 @@
 		['gif', 'GIF', 'GIFs'],
 	];
 
+	// The media of the post in words ("2 photos", "1 video") and the domain of its first link. In a later step these become the
+	// fallback for media that cannot load; for now they are always shown, as before.
 	function renderBadges(item) {
 		const x = item.x;
 		const badges = el('div', 'badges');
@@ -752,45 +840,23 @@
 			if (count > 0) badges.append(el('span', 'badge', plural(count, one, many)));
 		}
 		if (x.domain !== null) badges.append(el('span', 'badge domain', x.domain));
+		return badges;
+	}
+
+	// The folders the bookmark is in (this tool's own addition to X's card), named when the file names them, else by their id.
+	function renderChips(item) {
+		const chips = el('div', 'chips');
 		const seen = new Set();
-		for (const id of x.folderIds) {
+		for (const id of item.x.folderIds) {
 			if (typeof id !== 'string' && typeof id !== 'number') continue;
 			const key = String(id);
 			if (seen.has(key)) continue;
 			seen.add(key);
 			const chip = el('span', 'chip folder-chip', state.folderNames.get(key) ?? key);
 			chip.title = 'Folder';
-			badges.append(chip);
+			chips.append(chip);
 		}
-		return badges;
-	}
-
-	const COUNT_FIELDS = [
-		['likeCount', 'like', 'likes'],
-		['retweetCount', 'repost', 'reposts'],
-		['replyCount', 'reply', 'replies'],
-		['viewCount', 'view', 'views'],
-	];
-
-	// Engagement counts in words with compact numbers; a screen reader hears the exact number.
-	function renderCounts(post) {
-		const counts = el('p', 'counts');
-		for (const [field, one, many] of COUNT_FIELDS) {
-			const value = post[field];
-			if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
-			const exact = plural(value, one, many);
-			const count = el('span', 'count');
-			const shown = el('span', '', `${compactNumber(value)} ${value === 1 ? one : many}`);
-			if (shown.textContent !== exact) {
-				shown.setAttribute('aria-hidden', 'true');
-				count.title = exact;
-				count.append(shown, el('span', 'visually-hidden', exact));
-			} else {
-				count.append(shown);
-			}
-			counts.append(count);
-		}
-		return counts;
+		return chips;
 	}
 
 	// ---- filter panel -----------------------------------------------------------------------------------------------
@@ -1158,6 +1224,7 @@
 		listen(els.filtersToggle, 'click', onFiltersToggle);
 		listen(NARROW, 'change', onNarrowChange);
 		listen(els.list, 'focusin', onListFocus);
+		listen(els.list, 'click', onListClick);
 		listen(els.filters, 'change', onFilterChange);
 		listen(els.search, 'input', onSearchInput);
 		listen(els.authorFind, 'input', renderAuthors);
