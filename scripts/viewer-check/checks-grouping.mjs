@@ -149,7 +149,8 @@ export function groupingChecks(check) {
 			assert(JSON.stringify(ids) === JSON.stringify(want), `${what}: the rows are ${ids}, logic.js gives ${want}`);
 			assert(JSON.stringify(want) === JSON.stringify(literal[reversed]), `${what}: logic.js gives ${want}, expected ${literal[reversed]}`);
 			assert(JSON.stringify(ids.slice(-nameless.length)) === JSON.stringify(nameless), `${what}: the bookmarks with no author name are not last (${ids})`);
-			const names = await page.$$eval('#list .byline .author-name', (nodes) => nodes.map((node) => node.textContent));
+			const names = await page.$$eval('#list .card-head .author-name', (nodes) => nodes.map((node) => node.textContent));
+			assert(names.length === ids.length, `${what}: ${names.length} author names for ${ids.length} rows`); // one per card: the selector still finds them
 			assert(names.slice(-nameless.length).every((name) => name === 'Unknown author') && names.slice(0, -nameless.length).every((name) => name !== 'Unknown author'), `${what}: the author names shown are ${JSON.stringify(names)}`);
 		}
 	});
