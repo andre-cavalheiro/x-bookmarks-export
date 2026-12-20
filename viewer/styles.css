@@ -919,12 +919,8 @@ a.post-date:hover {
 	margin-top: 0.25rem;
 }
 
-/* The action row: read-only, in the secondary colour, spread across the card as on X. It is a fifth of a card's elements, so it
-   is laid out only when it is near the screen: the clamp measuring lays out the cards within a few screens of it, and without
-   this their action rows would be laid out with them (measured: about a third more layout time for each batch of 100). */
+/* The action row: read-only, in the secondary colour, spread across the card as on X. */
 .actions {
-	content-visibility: auto;
-	contain-intrinsic-size: auto 1.25rem;
 	display: flex;
 	flex-wrap: wrap;
 	justify-content: space-between;
