@@ -391,9 +391,12 @@ function mediaManyExport() {
 	};
 }
 
-// Posts of one photo each, found one at a time by searching their word: "fail1" to "fail9" are refused by the checks' fake
-// server, "okay1" to "okay3" load. No avatars, so only these photos feed the failure count.
+// Posts of one photo each, found one at a time by searching their word: "failword1" to "failword9" are refused by the checks'
+// fake server, "okayword1" to "okayword3" load. No avatars, so only these photos feed the failure count. Forty posts of text come
+// first, so the photos are far below the first screen and none is asked for before the search shows it.
 export const MEDIA_STREAK_WORDS = { fail: Array.from({ length: 9 }, (_, i) => `failword${i + 1}`), okay: Array.from({ length: 3 }, (_, i) => `okayword${i + 1}`) };
+const STREAK_FILLER = 40;
+export const MEDIA_STREAK_TOTAL = STREAK_FILLER + 12;
 function mediaStreakExport() {
 	const by = { userName: 'streak', fullName: 'Streak Person' };
 	const words = [...MEDIA_STREAK_WORDS.fail, ...MEDIA_STREAK_WORDS.okay];
@@ -402,7 +405,10 @@ function mediaStreakExport() {
 		complete: true,
 		exportedAt: '2026-12-20T09:30:00.000Z',
 		folders: [],
-		bookmarks: words.map((word, i) => ({ id: `ms${i}`, position: i, fullText: `Post ${word}`, tweetBy: by, media: [{ id: `s${i}`, type: 'photo', url: `https://pbs.twimg.com/media/w640h360-${word}.jpg` }] })),
+		bookmarks: [
+			...Array.from({ length: STREAK_FILLER }, (_, i) => ({ id: `mf${i}`, position: i, fullText: `Text only, number ${i}.`, tweetBy: by })),
+			...words.map((word, i) => ({ id: `ms${i}`, position: STREAK_FILLER + i, fullText: `Post ${word}`, tweetBy: by, media: [{ id: `s${i}`, type: 'photo', url: `https://pbs.twimg.com/media/w640h360-${word}.jpg` }] })),
+		],
 	};
 }
 

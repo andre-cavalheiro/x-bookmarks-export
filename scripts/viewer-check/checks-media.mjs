@@ -3,7 +3,7 @@
 // and "Open on X" when media cannot load, the one failure count shared by photos and avatars, hostile addresses, the quoted
 // post's media and avatar, the keyboard, the themes and a list of 5,000. Every name here starts with "media:", so
 // `node scripts/check-viewer.mjs media:` runs exactly these.
-import { MEDIA_IDS, MEDIA_AVATAR, MEDIA_QUOTE_AVATAR, MEDIA_BROKEN, MEDIA_HOSTILE_AVATARS, MEDIA_MANY_COUNT, MEDIA_STREAK_WORDS, lazyPhotoMark, mediaExport, SCALE_COUNT } from './fixtures.mjs';
+import { MEDIA_IDS, MEDIA_AVATAR, MEDIA_QUOTE_AVATAR, MEDIA_BROKEN, MEDIA_HOSTILE_AVATARS, MEDIA_MANY_COUNT, MEDIA_STREAK_WORDS, MEDIA_STREAK_TOTAL, lazyPhotoMark, mediaExport, SCALE_COUNT } from './fixtures.mjs';
 import { assert, logic, number, BATCH } from './expectations.mjs';
 import { ROWS, chooseFile, waitForRows, waitForResultLine, resize } from './ui.mjs';
 import { installMeasure } from './measure.mjs';
@@ -245,15 +245,16 @@ export function mediaChecks(check) {
 		assert(JSON.stringify(second) === JSON.stringify([MEDIA_AVATAR, MEDIA_QUOTE_AVATAR]), `with the large avatars refused the page shows ${JSON.stringify(second)}`);
 		assert(refused.some((entry) => entry.url === LARGE_QUOTE_AVATAR) && servedUrls(served).includes(MEDIA_QUOTE_AVATAR), 'the quote avatar did not try large, then original');
 
-		// Every avatar refused: initials, after one try at each address.
-		cdn.fail = (url) => (url.includes('/profile_images/') ? 404 : false);
+		// The quote's avatar refused at both addresses: its initials, after one try at each (only this one fails, so the page goes on
+		// making pictures; the card's avatar, which loads, shows the chain ends in a picture when one is there).
+		cdn.fail = (url) => (url.includes('/profile_images/2/') ? 404 : false);
 		served.length = 0;
 		refused.length = 0;
 		await page.reload();
 		await loadMedia(page, files);
 		await settle(page, MEDIA_IDS.quote);
 		const third = await page.locator(`${ROWS}[data-id="${MEDIA_IDS.quote}"]`).evaluate((row) => [...row.querySelectorAll('.avatar')].map((avatar) => [avatar.textContent, avatar.querySelectorAll('img').length]));
-		assert(JSON.stringify(third) === JSON.stringify([['MA', 0], ['QA', 0]]), `with every avatar refused the avatars are ${JSON.stringify(third)}, expected initials`);
+		assert(JSON.stringify(third) === JSON.stringify([['MA', 1], ['QA', 0]]), `with the quote's avatar refused the avatars are ${JSON.stringify(third)}, expected the card's picture and the quote's initials`);
 		const quoteAsks = refused.map((entry) => entry.url).filter((url) => url.includes('/profile_images/2/'));
 		assert(JSON.stringify(quoteAsks) === JSON.stringify([LARGE_QUOTE_AVATAR, MEDIA_QUOTE_AVATAR]), `the quote's avatar was asked for as ${JSON.stringify(quoteAsks)}`);
 	}, FAKE);
@@ -294,10 +295,11 @@ export function mediaChecks(check) {
 	check('media: after 5 failures in a row (each photo counted once, after its second try) no more media elements are made; a success before the fifth starts the count again', async ({ page, files, cdn }) => {
 		cdn.fail = (url) => (url.includes('failword') ? 404 : false);
 		await chooseFile(page, files.mediaStreak);
-		await waitForRows(page, MEDIA_STREAK_WORDS.fail.length + MEDIA_STREAK_WORDS.okay.length);
+		await waitForRows(page, MEDIA_STREAK_TOTAL);
 		const show = async (word) => {
 			await page.fill('#search', word);
-			await waitForResultLine(page, 1, 12);
+			await waitForResultLine(page, 1, MEDIA_STREAK_TOTAL);
+			await page.waitForFunction((wanted) => document.querySelectorAll('#list .bookmark').length === 1 && document.querySelector('#list .bookmark .post-text').textContent === `Post ${wanted}`, word, { timeout: 5000 });
 			await page.waitForFunction(() => [...document.querySelectorAll('#list img')].every((image) => image.complete && image.naturalWidth > 0), null, { timeout: 8000 });
 			return readMedia(page, (await page.locator(ROWS).first().getAttribute('data-id')));
 		};
@@ -425,7 +427,8 @@ export function mediaChecks(check) {
 		release();
 		await page.waitForFunction(() => {
 			const images = [...document.querySelectorAll('#list .bookmark[data-id^="mm3"] img, #list .bookmark[data-id^="mm4"] img')];
-			return images.length > 0 && images.filter((image) => image.getBoundingClientRect().bottom > -2000).every((image) => image.complete && image.naturalWidth > 0);
+			const near = images.filter((image) => image.getBoundingClientRect().bottom > -1500 && image.getBoundingClientRect().top < innerHeight);
+			return near.length > 0 && near.every((image) => image.complete && image.naturalWidth > 0);
 		}, null, { timeout: 8000 });
 		await page.waitForTimeout(300);
 		const endTop = await top();

@@ -42,7 +42,7 @@ const readCard = (page, id) =>
 			handle: head?.querySelector(':scope > .handle')?.textContent ?? null,
 			date: date ? { tag: date.tagName.toLowerCase(), text: date.textContent, href: date.getAttribute('href'), title: date.title, target: date.target ?? null, rel: date.rel ?? null } : null,
 			open: head?.querySelector(':scope > a.open-link')?.getAttribute('href') ?? null,
-			mediaSlot: main?.querySelector(':scope > .media-slot')?.childNodes.length ?? -1,
+			mediaSlot: [...(main?.querySelector(':scope > .media-slot')?.childNodes ?? [{ nodeName: 'none' }])].map((node) => (node.nodeType === 1 ? `${node.tagName.toLowerCase()}.${node.className}` : node.nodeName)),
 			actions: main?.querySelector(':scope > ul.actions')
 				? {
 						label: main.querySelector(':scope > ul.actions').getAttribute('aria-label'),
@@ -165,7 +165,10 @@ export function cardChecks(check) {
 			const card = await readCard(page, id);
 			assert(card.structure.card && card.structure.avatar, `card ${id}: no div.card starting with span.avatar`);
 			assert(JSON.stringify(card.structure.main) === JSON.stringify(MAIN_PARTS), `card ${id}: div.card-main holds ${JSON.stringify(card.structure.main)}, expected ${JSON.stringify(MAIN_PARTS)}`);
-			assert(card.mediaSlot === 0, `card ${id}: the media place is not empty`);
+			// The media place holds nothing but X's media grid, and only for a post with media (here the photos are not answered, so
+			// the grid gives way to the badges as soon as they fail: it may be there or already gone).
+			const allowed = id === CARD_IDS.full ? [[], ['div.media-grid layout-two']] : [[]];
+			assert(allowed.some((kids) => JSON.stringify(kids) === JSON.stringify(card.mediaSlot)), `card ${id}: the media place holds ${JSON.stringify(card.mediaSlot)}`);
 		}
 		await page.click('#open-another');
 		await page.click('#example');
@@ -281,8 +284,11 @@ export function cardChecks(check) {
 		assert(open.toggle === 'Show less' && !open.clamped && Math.round(open.lines) === 9, `after "Show more": ${JSON.stringify(open)}`);
 	});
 
-	check('cards: the folder chips and today\'s media badges (photos, link domain) are on the card', async ({ page, files }) => {
+	check('cards: the folder chips are on the card, and today\'s badges (photos, link domain) take the place of photos that cannot load', async ({ page, files }) => {
 		await loadCards(page, files);
+		// The checks answer no picture request, so the full post's two photos fail and its badges are shown instead (ruling R18:
+		// the badges are the fallback for media that cannot be shown; checks-media.mjs covers the photos that do load).
+		await page.waitForFunction((id) => document.querySelector(`#list .bookmark[data-id="${id}"] .card-main > .badges`)?.checkVisibility(), CARD_IDS.full, { timeout: 8000 });
 		const full = await readCard(page, CARD_IDS.full);
 		assert(JSON.stringify(full.chips) === JSON.stringify([CARD_FOLDER.name]), `the folder chips read ${JSON.stringify(full.chips)}`);
 		assert(JSON.stringify(full.badges) === JSON.stringify(['2 photos', 'example.com']), `the badges read ${JSON.stringify(full.badges)}`);
@@ -301,8 +307,11 @@ export function cardChecks(check) {
 		const bad = links.filter((href) => !href.startsWith('https://'));
 		assert(links.length > 0 && bad.length === 0, `links that are not https: ${bad.join(', ')}`);
 		assert(!links.some((href) => /^\s*(data|javascript):/i.test(href)), 'a data: or javascript: link');
-		const made = await page.evaluate(() => document.querySelectorAll('#list b, #list img, #list script, #list [onerror]').length);
+		// The only pictures in the list are the page's own avatars and photos (on twimg.com), never one made from the text.
+		const made = await page.evaluate(() => document.querySelectorAll('#list b, #list img:not(.avatar > img):not(.media-item > img), #list script, #list [onerror]').length);
 		assert(made === 0, `${made} elements were made from the text`);
+		const pictures = await page.$$eval('#list img', (images) => images.map((image) => image.src).filter((src) => !src.startsWith('https://pbs.twimg.com/')));
+		assert(pictures.length === 0, `pictures from elsewhere: ${pictures.join(', ')}`);
 	});
 
 	check('cards: at 320 and 390px, and printed, the cards do not reach past the page\'s sides', async ({ page, files }) => {
