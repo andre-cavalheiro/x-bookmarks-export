@@ -938,7 +938,8 @@ a.post-date:hover {
 	overflow: hidden;
 }
 
-.media-item img {
+.media-item img,
+.media-item video {
 	position: absolute;
 	inset: 0;
 	width: 100%;
@@ -982,7 +983,66 @@ a.post-date:hover {
 	aspect-ratio: 32 / 9;
 }
 
-/* A photo that could not load, or a video or GIF (shown as a tile for now): a quiet tile with its word on the page colour. */
+/* Videos. A video sits on a dark frame in every theme, as on X, and is letterboxed in it (contain) when alone; in a grid it fills its
+   cell like a photo (cover). A single video is in the flow and takes the shape of its poster (a <video> with a poster is as big as
+   the poster; 16:9 until it has one), at most 508px high so that with its border the frame is 510px. With no poster it is a neutral
+   frame in the theme's colours (the tile's), and the controls' own backdrop is let go so that the frame shows (Chromium and Safari;
+   other browsers draw their own dark one). The focus ring goes inside the frame, where the grid's clip cannot cut it. */
+.media-video {
+	--video-frame: #0f1419;
+}
+
+.media-video video {
+	background: var(--video-frame);
+}
+
+.media-video:not(.has-poster) video {
+	background: color-mix(in srgb, var(--ink) 7%, var(--paper));
+}
+
+.media-video:not(.has-poster) video::-webkit-media-controls {
+	background: transparent; /* Chromium paints its own #333 here, over the frame */
+}
+
+.layout-one .media-video {
+	aspect-ratio: auto;
+}
+
+.layout-one .media-video video {
+	position: static;
+	display: block;
+	height: auto;
+	aspect-ratio: auto 16 / 9;
+	max-height: 508px;
+	object-fit: contain;
+}
+
+.media-item video:focus-visible {
+	outline-offset: -4px;
+}
+
+/* A GIF: a quiet frame until it plays, and a small "GIF" tag in the corner. The tag is the page's colours, so its text is 4.5:1
+   in every theme wherever it sits. */
+.media-gif video {
+	background: color-mix(in srgb, var(--ink) 7%, var(--paper));
+}
+
+.media-tag {
+	position: absolute;
+	left: 8px;
+	bottom: 8px;
+	padding: 0 0.4rem;
+	border-radius: 4px;
+	background: var(--paper);
+	color: var(--ink);
+	font-size: 0.75rem;
+	font-weight: 700;
+	line-height: 1.125rem;
+	letter-spacing: 0.02em;
+	pointer-events: none;
+}
+
+/* A photo, video or GIF that could not load: a quiet tile with its word on the page colour. */
 .media-placeholder {
 	display: grid;
 	place-items: center;

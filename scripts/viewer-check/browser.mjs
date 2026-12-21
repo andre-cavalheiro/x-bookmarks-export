@@ -88,6 +88,22 @@ export async function preparePage(browser, origin, { fakeCdn = false } = {}) {
 	const cdn = fakeCdn ? { fail: typeof fakeCdn === 'object' && typeof fakeCdn.fail === 'function' ? fakeCdn.fail : () => false } : null;
 
 	await page.addInitScript(() => {
+		// Headless Chromium has no H.264, so no page here can really play the videos and GIFs it asks for. play() and pause() are
+		// replaced by stand-ins that only record the element they were called on (window.__playback.plays and .pauses) and answer
+		// as a played video would; a check that wants the real ones calls window.__playback.real.play.call(video), or puts them back
+		// on HTMLMediaElement.prototype. Nothing asks for a video's bytes unless a check does that.
+		const real = { play: HTMLMediaElement.prototype.play, pause: HTMLMediaElement.prototype.pause };
+		window.__playback = { real, plays: [], pauses: [] };
+		HTMLMediaElement.prototype.play = function () {
+			window.__playback.plays.push(this);
+			return Promise.resolve();
+		};
+		HTMLMediaElement.prototype.pause = function () {
+			window.__playback.pauses.push(this);
+		};
+	});
+
+	await page.addInitScript(() => {
 		// Counts every <img> element put into the page, so a check can tell whether new ones were created.
 		window.__imgAdded = 0;
 		new MutationObserver((mutations) => {

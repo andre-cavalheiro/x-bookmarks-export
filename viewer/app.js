@@ -4,8 +4,8 @@
 // <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text, the
 // post's address from BookmarkLogic.openOnXUrl (the date and "Open on X"), which only ever points at x.com or twitter.com, and
 // the author's profile from BookmarkLogic.profileUrl (the name), only for a handle X allows. Icons are SVG elements built
-// here, never markup. The only network the page causes is picture loads (avatars and photos), and only from the addresses
-// BookmarkLogic allows (avatarUrl, largeAvatarUrl, mediaItems: https on twimg.com).
+// here, never markup. The only network the page causes is picture loads (avatars, photos, the poster of a video) and the file
+// of a video or GIF, and only from the addresses BookmarkLogic allows (avatarUrl, largeAvatarUrl, mediaItems: https on twimg.com).
 (function () {
 	'use strict';
 
@@ -16,6 +16,7 @@
 	const LIST_END_REACH = 600; // the next batch is loaded when the end of the list is within this many pixels of the screen
 	const CLAMP_REACH = '100% 0px 300% 0px'; // rows within a screen above or three below get their clamp measured
 	const RESIZE_DELAY_MS = 150; // how long the list's width must stay put before the clamps are measured again
+	const GIF_PLAYS_AT = 0.5; // a GIF plays while at least this much of it is on the screen
 	const NARROW = window.matchMedia('(max-width: 880px)'); // as in styles.css: the filter panel folds behind "Filters"
 	const SEARCH_DELAY_MS = 150; // how long typing must pause before the search is applied
 	const MAX_AUTHORS = 50; // authors listed at a time in the filter panel
@@ -61,9 +62,10 @@
 		kept: false, // true only while the file shown is the one stored in this browser
 		keepOp: 0, // counts the changes to what is kept, so a slow save cannot mark a different file or an unticked box as kept
 		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
-		images: { failures: 0, disabled: false }, // see "pictures": the failure count shared by avatars and photos
+		images: { failures: 0, disabled: false }, // see "pictures": the failure count shared by avatars, photos, videos and GIFs
 		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
 		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the clamp (eight lines, four in a quote)"
+		media: { gifs: null, playing: new WeakSet(), current: null }, // see "media": the GIF observer, the GIFs set playing, the video playing
 	};
 
 	const $ = (id) => document.getElementById(id);
@@ -89,8 +91,9 @@
 	}
 
 	// addEventListener for anything that draws the list: the handler runs guarded.
-	function listen(target, type, handler) {
-		target.addEventListener(type, (event) => guarded(() => handler(event)));
+	// `capture` is for events that do not bubble (media events), heard in the capture phase at an ancestor.
+	function listen(target, type, handler, capture = false) {
+		target.addEventListener(type, (event) => guarded(() => handler(event)), capture);
 	}
 
 	const plural = (count, one, many) => `${NUMBER.format(count)} ${count === 1 ? one : many}`;
@@ -408,6 +411,8 @@
 	function clearList() {
 		state.clamps.observer?.disconnect();
 		state.clamps.near.clear();
+		state.media.gifs?.disconnect();
+		state.media.current = null;
 		state.groups = [];
 		state.cursor = { group: 0, item: 0 };
 		els.list.replaceChildren();
@@ -503,6 +508,7 @@
 	// Takes the rows of a group off the page. If the list had stopped in the middle of it, the rest is skipped.
 	function closeGroup(group) {
 		const index = state.groups.indexOf(group);
+		unwatchRows(group.rows);
 		group.rows.replaceChildren();
 		if (state.cursor.group === index) state.cursor = { group: index + 1, item: 0 };
 		els.listEnd.hidden = !hasMoreRows();
@@ -520,11 +526,22 @@
 			return;
 		}
 		for (const later of state.groups.slice(index + 1)) {
+			if (later.section !== null) unwatchRows(later.section);
 			later.section?.remove();
 			later.section = later.rows = null;
 		}
 		state.cursor = { group: index, item: 0 };
 		renderNextBatch();
+	}
+
+	// Rows taken off the page without a new list (a group closed, the groups after one taken off): the observers stop watching them and
+	// the GIFs in them. (A new list disconnects the observers instead, see clearList.)
+	function unwatchRows(root) {
+		for (const row of root.querySelectorAll('.bookmark')) {
+			state.clamps.observer?.unobserve(row);
+			state.clamps.near.delete(row);
+			for (const video of row.querySelectorAll('video')) state.media.gifs?.unobserve(video);
+		}
 	}
 
 	// ---- cards ------------------------------------------------------------------------------------------------------
@@ -714,11 +731,12 @@
 	// ---- pictures: avatars and photos ---------------------------------------------------------------------------------
 	// Pictures from other sites are blocked in some places (such as inside Claude), so the page counts failures: one for each
 	// picture that has failed at every address it had (an avatar's two, a photo's sized and original ones), never one for each
-	// request. Any picture that loads sets the count back to 0; at MAX_IMAGE_FAILURES in a row the page stops making pictures
-	// (avatars keep their initials, posts show their badges) and gives up the ones still waiting, which would fail the same way.
+	// request, and one for each video or GIF that gives an error (see "media"). Any picture that loads, or a video or GIF that
+	// shows its first frame, sets the count back to 0; at MAX_IMAGE_FAILURES in a row the page stops making pictures, videos and
+	// GIFs (avatars keep their initials, posts show their badges) and gives up the ones still waiting, which would fail the same way.
 	// What each picture is waiting for is kept with it (in closures, and `giveUps` by element), never by a media id from the file.
 
-	const giveUps = new WeakMap(); // <img> still waiting -> what to do if it is given up
+	const giveUps = new WeakMap(); // <img> or <video> still waiting -> what to do if it is given up
 
 	// An <img> as every picture on the page is made: no alt text (the file has none to give), no referrer sent, decoded off the
 	// main thread, and asked for only when it comes near the screen.
@@ -772,52 +790,192 @@
 		state.images.failures += 1;
 		if (state.images.failures < MAX_IMAGE_FAILURES || state.images.disabled) return;
 		state.images.disabled = true;
-		for (const image of els.list.querySelectorAll('img')) giveUps.get(image)?.();
+		for (const waiting of els.list.querySelectorAll('img, video')) giveUps.get(waiting)?.();
 	}
 
-	// ---- media: photos (videos and GIFs as tiles for now) -------------------------------------------------------------
+	// ---- media: photos, videos and GIFs -----------------------------------------------------------------------------
 	// A post's media as X lays them out (BookmarkLogic.mediaLayout): one at its own shape, two side by side, three as one tall and
 	// two stacked, four in a square, more in rows of two. Only the items BookmarkLogic.mediaItems allows (https on twimg.com) are
-	// shown. A photo that fails at both its addresses becomes a placeholder in its own cell, so the grid keeps its shape; when every
-	// item has failed, or there is nothing that may be shown, or the page has stopped making pictures, `fallback` runs (the
-	// caller shows the badges instead). Returns the grid, or null when nothing is to be shown.
+	// shown. A photo, video or GIF that fails becomes a tile in its own cell ("Photo unavailable", "Video unavailable", "GIF
+	// unavailable"), so the grid keeps its shape; when every item has failed, or there is nothing that may be shown, or the page
+	// has stopped making pictures, `fallback` runs (the caller shows the badges instead). Returns the grid, or null when nothing is
+	// to be shown.
+	//   A video is a <video> with its poster and the browser's own controls. Nothing is asked for until it is played (preload
+	//   "none"), but a <video> asks for its poster as soon as it has one, so the poster and the address are set only when the
+	//   video's row comes near the screen (wakeMedia, called by the same observer that measures the clamps).
+	//   A GIF (X sends it as an mp4) is a muted, looping <video> with no controls and a "GIF" tag; it gets its address when its row
+	//   comes near and plays only while on the screen ("GIFs", below).
+	// What a video or GIF waits for is kept with the element (lazyMedia, giveUps), never by a media id from the file.
 
-	const KIND_TILES = { video: 'Video', gif: 'GIF' };
+	const lazyMedia = new WeakMap(); // <video> not yet near the screen -> what to give it when its row comes near
 
 	function renderMedia(post, fallback) {
 		const items = L.mediaItems(post);
 		if (items.length === 0 || state.images.disabled) return null;
+		const single = items.length === 1;
 		const grid = el('div', `media-grid layout-${L.mediaLayout(items.length)}`);
-		const size = items.length === 1 ? 'medium' : 'small';
 		let waiting = items.length; // items that may still show something
 		for (const item of items) {
 			const cell = el('div', 'media-item');
-			if (item.kind === 'photo') {
-				const image = makeImage();
-				loadInTurn(image, [L.sizedPhotoUrl(item.url, size), item.url], {
-					// One photo takes its own shape once it is known (until then the frame holds a 16:9 box; CSS caps the height).
-					loaded: () => {
-						if (items.length === 1) cell.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
-					},
-					failed: () => {
-						cell.replaceChildren(tileLabel('Photo unavailable'));
-						cell.classList.add('media-placeholder');
-						waiting -= 1;
-						if (waiting === 0) fallback();
-					},
-				});
-				cell.append(image);
-			} else {
-				cell.classList.add('media-placeholder');
-				cell.append(tileLabel(KIND_TILES[item.kind]));
-			}
+			// This item cannot be shown. Its cell becomes a tile with a word (and loses its other classes, so that one item is the
+			// 16:9 box again), the grid keeps its shape, and the last item to go calls `fallback`.
+			const unavailable = (what) => {
+				cell.className = 'media-item media-placeholder';
+				cell.replaceChildren(tileLabel(`${what} unavailable`));
+				waiting -= 1;
+				if (waiting === 0) fallback();
+			};
+			if (item.kind === 'photo') cell.append(renderPhoto(item, cell, single, unavailable));
+			else if (item.kind === 'video') cell.append(renderVideo(item, cell, unavailable));
+			else cell.append(...renderGif(item, cell, single, unavailable));
 			grid.append(cell);
 		}
 		return grid;
 	}
 
+	function renderPhoto(item, cell, single, unavailable) {
+		const image = makeImage();
+		loadInTurn(image, [L.sizedPhotoUrl(item.url, single ? 'medium' : 'small'), item.url], {
+			// One photo takes its own shape once it is known (until then the frame holds a 16:9 box; CSS caps the height).
+			loaded: () => {
+				if (single) cell.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+			},
+			failed: () => unavailable('Photo'),
+		});
+		return image;
+	}
+
+	function renderVideo(item, cell, unavailable) {
+		const video = makeVideo('Video');
+		video.controls = true;
+		cell.classList.add('media-video');
+		if (item.poster !== null) cell.classList.add('has-poster'); // its frame is dark behind the poster, neutral without one
+		// A single video takes the shape of its poster by itself (a <video> with a poster is as big as the poster; styles.css), so no
+		// size is read here. With no poster, or one that cannot load, it is a neutral 16:9 frame with the controls.
+		lazyMedia.set(video, () => {
+			if (item.poster !== null) video.poster = item.poster;
+			video.src = item.url;
+		});
+		watchVideo(video, () => unavailable('Video'));
+		return video;
+	}
+
+	function renderGif(item, cell, single, unavailable) {
+		const video = makeVideo('GIF');
+		video.muted = true;
+		video.defaultMuted = true; // the muted attribute: a phone plays a video by itself only if it has it
+		video.loop = true;
+		video.tabIndex = -1; // nothing to operate: it is not a Tab stop
+		cell.classList.add('media-gif');
+		lazyMedia.set(video, () => {
+			video.src = item.url;
+			if (state.media.gifs !== null) state.media.gifs.observe(video);
+			else video.controls = true; // nothing here to start it when it is on screen: the person does
+		});
+		watchVideo(video, () => unavailable('GIF'));
+		// One GIF takes its own shape once its size is known, as one photo does (until then a 16:9 box).
+		video.addEventListener('loadedmetadata', () =>
+			guarded(() => {
+				if (single && video.videoWidth > 0) cell.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+			}),
+		);
+		const tag = el('span', 'media-tag', 'GIF');
+		tag.setAttribute('aria-hidden', 'true'); // the video is labelled "GIF" for a screen reader already
+		return [video, tag];
+	}
+
+	// A <video> as every one on the page is made: nothing asked for until it is played (preload "none"), played where it is on a
+	// phone (playsinline), labelled for a screen reader (the file has no description to give), and no referrer. A <video> has no
+	// referrerPolicy of its own in browsers, so the property is only a record here; init asks for the same for the whole page.
+	function makeVideo(label) {
+		const video = document.createElement('video');
+		video.preload = 'none';
+		video.playsInline = true;
+		video.referrerPolicy = 'no-referrer';
+		video.setAttribute('aria-label', label);
+		return video;
+	}
+
+	// The outcome of a video or GIF, counted as a picture is (see "pictures"): its first frame (loadeddata) is a success and sets
+	// the failure count back to 0; an error before that is one failure, and `failed` shows the tile. The page giving up pictures
+	// (countFailure) ends the wait the same way. An error after the first frame is left to the player.
+	function watchVideo(video, failed) {
+		let settled = false;
+		const giveUp = () => {
+			if (settled) return false;
+			settled = true;
+			giveUps.delete(video);
+			lazyMedia.delete(video);
+			state.media.gifs?.unobserve(video);
+			failed();
+			return true;
+		};
+		giveUps.set(video, giveUp);
+		video.addEventListener('loadeddata', () =>
+			guarded(() => {
+				if (settled) return;
+				settled = true;
+				giveUps.delete(video);
+				state.images.failures = 0;
+			}),
+		);
+		video.addEventListener('error', () => guarded(() => giveUp() && countFailure()));
+	}
+
+	// The videos and GIFs of a row that has come near the screen get their poster and address (see lazyMedia).
+	function wakeMedia(row) {
+		for (const video of row.querySelectorAll('video')) {
+			const wake = lazyMedia.get(video);
+			if (wake === undefined) continue;
+			lazyMedia.delete(video);
+			wake();
+		}
+	}
+
 	function tileLabel(text) {
 		return el('span', 'media-label', text);
+	}
+
+	// ---- GIFs and videos: playing -------------------------------------------------------------------------------------
+	// Starting a video pauses the one playing: one listener for the whole list, in the capture phase because media events do not
+	// bubble. A GIF plays by itself and silently, so it neither pauses a video nor is paused by one.
+	function onVideoPlay(event) {
+		const video = event.target;
+		if (!(video instanceof HTMLVideoElement) || !video.controls) return;
+		const { current } = state.media;
+		if (current !== null && current !== video) current.pause();
+		state.media.current = video;
+	}
+
+	// One observer for all GIFs: a GIF plays while at least GIF_PLAYS_AT of it is on the screen and is paused when less is. So a list
+	// of 100 GIFs plays only those on the screen. `playing` is what this observer has started, so a GIF is started and paused once
+	// for each time it comes and goes.
+	function onGifsSeen(entries) {
+		const { gifs, playing } = state.media;
+		for (const entry of entries) {
+			const video = entry.target;
+			if (!video.isConnected) {
+				gifs.unobserve(video); // its row was taken off the page
+				playing.delete(video);
+				continue;
+			}
+			const shown = entry.intersectionRatio >= GIF_PLAYS_AT;
+			if (shown === playing.has(video)) continue;
+			if (shown) {
+				playing.add(video);
+				playQuietly(video);
+			} else {
+				playing.delete(video);
+				video.pause();
+			}
+		}
+	}
+
+	// play() answers with a promise that rejects when the browser will not play (a page that may not play on its own yet, a file
+	// it cannot play): a GIF that cannot play stays at its first frame, and the rejection ends here, not as an error of the page.
+	function playQuietly(video) {
+		const result = video.play();
+		if (result !== undefined && typeof result.catch === 'function') result.catch(() => {});
 	}
 
 	// The post text, clamped (styles.css: eight lines, or four inside a quoted post, by the custom property --clamp-lines),
@@ -854,12 +1012,14 @@
 	// (rows far off are not laid out, because of content-visibility), and again, for the rows near the screen, when the
 	// list's width changes. A text with a search match hidden by the clamp opens, unless the reader chose with its toggle.
 
-	// New rows on the page: those near the screen now are measured at once, the others when they come near.
+	// New rows on the page: those near the screen now are measured at once, the others when they come near. The same observer wakes
+	// the videos and GIFs of a row when it comes near (wakeMedia), so a poster is not asked for before its row is within reach.
 	function watchClamps(rows) {
-		const candidates = rows.filter((row) => row.querySelector('.text-toggle') !== null);
+		const candidates = rows.filter((row) => row.querySelector('.text-toggle, video') !== null); // a text to measure, or a video to wake
 		const { observer, near } = state.clamps;
 		if (observer === null) {
 			measureClamps(candidates); // no IntersectionObserver: measure everything now
+			for (const row of candidates) wakeMedia(row);
 			return;
 		}
 		const screen = window.innerHeight;
@@ -876,7 +1036,9 @@
 			if (entry.isIntersecting) near.add(entry.target);
 			else near.delete(entry.target);
 		}
-		measureClamps(entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target));
+		const close = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target);
+		measureClamps(close);
+		for (const row of close) wakeMedia(row);
 	}
 
 	// The list changed width: once it stops changing, the rows near the screen are measured again.
@@ -1364,6 +1526,7 @@
 		listen(NARROW, 'change', onNarrowChange);
 		listen(els.list, 'focusin', onListFocus);
 		listen(els.list, 'click', onListClick);
+		listen(els.list, 'play', onVideoPlay, true);
 		listen(els.filters, 'change', onFilterChange);
 		listen(els.search, 'input', onSearchInput);
 		listen(els.authorFind, 'input', renderAuthors);
@@ -1387,6 +1550,7 @@
 			);
 			observer.observe(els.listEnd);
 			state.clamps.observer = new IntersectionObserver((entries) => guarded(() => onRowsNear(entries)), { rootMargin: CLAMP_REACH });
+			state.media.gifs = new IntersectionObserver((entries) => guarded(() => onGifsSeen(entries)), { threshold: [0, GIF_PLAYS_AT] });
 		}
 		if ('ResizeObserver' in window) new ResizeObserver((entries) => guarded(() => onListResize(entries))).observe(els.list);
 	}
@@ -1459,6 +1623,16 @@
 		keepTheme(choice);
 	}
 
+	// Every picture, poster and video is asked for from another site, which must not be told which page asked. An <img> can say so
+	// for itself (makeImage); a <video> cannot, because it has no referrerPolicy that a browser reads, so the page says it once for all.
+	function noReferrer() {
+		if (document.querySelector('meta[name="referrer"]') !== null) return;
+		const meta = document.createElement('meta');
+		meta.name = 'referrer';
+		meta.content = 'no-referrer';
+		document.head.append(meta);
+	}
+
 	// One <option> per key, named by `labels`.
 	function fillSelect(select, keys, labels) {
 		select.replaceChildren(
@@ -1473,6 +1647,7 @@
 	function init() {
 		const theme = storedTheme();
 		showTheme(theme); // first of all, so the first paint is in the theme the person chose
+		noReferrer();
 		const ids = {
 			theme: 'theme',
 			chooser: 'chooser',

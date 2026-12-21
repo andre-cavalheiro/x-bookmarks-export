@@ -1,7 +1,10 @@
-// Checks for photos, avatars and the fallback, against the fake X media server (browser.mjs, { fakeCdn }): X's layouts for one to
-// five photos and the size each asks for, the second try at a photo's or an avatar's original address, lazy loading, the badges
-// and "Open on X" when media cannot load, the one failure count shared by photos and avatars, hostile addresses, the quoted
-// post's media and avatar, the keyboard, the themes and a list of 5,000. Every name here starts with "media:", so
+// Checks for photos, videos, GIFs, avatars and the fallback, against the fake X media server (browser.mjs, { fakeCdn }): X's layouts
+// for one to five photos and the size each asks for, the second try at a photo's or an avatar's original address, lazy loading,
+// the badges and "Open on X" when media cannot load, the one failure count shared by photos, videos, GIFs and avatars, hostile
+// addresses, the quoted post's media and avatar, the keyboard, the themes and a list of 5,000; and the <video> of a video and of a
+// GIF: what it asks for and when, the poster, the one video playing at a time, a GIF playing only while on screen. Headless
+// Chromium has no H.264, so there play() and pause() are stand-ins that record their element (window.__playback, browser.mjs);
+// the checks that need a real play() put the real one back. Every name here starts with "media:", so
 // `node scripts/check-viewer.mjs media:` runs exactly these.
 import { MEDIA_IDS, MEDIA_AVATAR, MEDIA_QUOTE_AVATAR, MEDIA_BROKEN, MEDIA_HOSTILE_AVATARS, MEDIA_MANY_COUNT, MEDIA_STREAK_WORDS, MEDIA_STREAK_TOTAL, lazyPhotoMark, mediaExport, SCALE_COUNT } from './fixtures.mjs';
 import { assert, logic, number, BATCH } from './expectations.mjs';
@@ -82,6 +85,143 @@ function expectedBadges(bookmark) {
 
 const servedUrls = (served) => served.map((entry) => entry.url);
 const onlyPhotos = (urls) => urls.filter((url) => url.includes('/media/'));
+
+// ---- video and GIF fixtures ---------------------------------------------------------------------------------------
+// Built here and given to the page as a chosen file's bytes. A video's poster is "w<W>h<H>-poster-<name>" on pbs.twimg.com (the
+// fake server draws it at that size), its file "clip-<name>" on video.twimg.com; a GIF's file is "gif-<name>". Names with "fail"
+// in them are the ones a check makes the fake server refuse.
+const VIDEO_AUTHOR = { userName: 'video_author', fullName: 'Video Author' }; // no avatar: only media feed the failure count
+const clipUrl = (name) => `https://video.twimg.com/ext_tw_video/9/pu/vid/clip-${name}.mp4`;
+const gifUrl = (name) => `https://video.twimg.com/tweet_video/gif-${name}.mp4`;
+const posterUrl = (name, width = 1280, height = 720) => `https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/w${width}h${height}-poster-${name}.jpg`;
+const aVideo = (name, poster = posterUrl(name)) => ({ id: `video-${name}`, type: 'video', url: clipUrl(name), thumbnailUrl: poster });
+const aGif = (name) => ({ id: `gif-${name}`, type: 'gif', url: gifUrl(name) });
+const aPhoto = (name) => ({ id: `still-${name}`, type: 'photo', url: `https://pbs.twimg.com/media/w1200h675-${name}.jpg` });
+const videoPost = (id, position, fullText, more = {}) => ({ id, position, fullText, tweetBy: VIDEO_AUTHOR, createdAt: '2024-03-05T10:00:00.000Z', url: `https://x.com/video_author/status/1800000000${String(position).padStart(7, '0')}`, ...more });
+const exportOf = (bookmarks) => ({ schemaVersion: 1, complete: true, exportedAt: '2026-12-20T09:30:00.000Z', folders: [], bookmarks });
+
+const V = { single: 'vs', tall: 'vt', none: 'vn', gif: 'vg', two: 'v2', four: 'v4', quote: 'vq', hostile: 'vh', badPoster: 'vp', badPosterHttp: 'vp2', minimal: 'vm', failing: 'vx', failingTwo: 'vx2', failingGif: 'vxg', failingGifTwo: 'vxg2', other: 'vy' };
+const POSTER_SINGLE = posterUrl('single', 800, 600);
+const POSTER_TALL = posterUrl('tall', 600, 1200);
+const POSTER_QUOTED = posterUrl('quoted', 640, 360);
+function videosExport() {
+	const quoted = { id: '1800000000000099001', fullText: 'The quoted post with its video.', createdAt: '2024-02-01T10:00:00.000Z', tweetBy: { userName: 'quoted_video', fullName: 'Quoted Video' }, media: [aVideo('quoted', POSTER_QUOTED)] };
+	const posts = [
+		[V.single, 'A video with a poster.', { media: [aVideo('single', POSTER_SINGLE)] }],
+		[V.tall, 'A tall video.', { media: [aVideo('tall', POSTER_TALL)] }],
+		[V.none, 'A video without a poster.', { media: [{ id: 'video-none', type: 'video', url: clipUrl('none') }] }],
+		[V.gif, 'A GIF.', { media: [aGif('single')] }],
+		[V.two, 'A photo and a video.', { media: [aPhoto('two'), aVideo('two')] }],
+		[V.four, 'A video, a GIF and two photos.', { media: [aVideo('four'), aGif('four'), aPhoto('four-a'), aPhoto('four-b')] }],
+		[V.quote, 'Quoting a post with a video.', { quoted }],
+		[
+			V.hostile,
+			'Videos and GIFs on hostile addresses.',
+			{
+				media: [
+					{ id: 'h1', type: 'video', url: 'https://twimg.com.evil.example/hostile.mp4', thumbnailUrl: posterUrl('hostile-one') },
+					{ id: 'h2', type: 'video', url: 'http://video.twimg.com/hostile-plain.mp4', thumbnailUrl: posterUrl('hostile-two') },
+					{ id: 'h3', type: 'gif', url: 'javascript:alert(1)' },
+					{ id: 'h4', type: 'gif', url: 'https://evil.example/hostile-gif.mp4' },
+				],
+			},
+		],
+		[V.badPoster, 'A video whose poster is on another host.', { media: [{ id: 'video-badposter', type: 'video', url: clipUrl('badposter'), thumbnailUrl: 'https://evil.example/poster-evil.jpg' }] }],
+		[V.badPosterHttp, 'A video whose poster is on http.', { media: [{ id: 'video-badposter2', type: 'video', url: clipUrl('badposter2'), thumbnailUrl: 'http://pbs.twimg.com/ext_tw_video_thumb/9/w640h360-poster-plain.jpg' }] }],
+	].map(([id, text, more], i) => videoPost(id, i, text, more));
+	posts.push({ id: V.minimal, position: posts.length });
+	posts.push(videoPost(V.failing, posts.length, 'A video that will not load.', { media: [aVideo('failvideo')] }));
+	posts.push(videoPost(V.failingTwo, posts.length, 'A photo and a video that will not load.', { media: [aPhoto('fail-two'), aVideo('failtwo')] }));
+	posts.push(videoPost(V.failingGif, posts.length, 'A GIF that will not load.', { media: [aGif('failgif')] }));
+	posts.push(videoPost(V.failingGifTwo, posts.length, 'A photo and a GIF that will not load.', { media: [aPhoto('fail-gif-two'), aGif('failgiftwo')] }));
+	posts.push(videoPost(V.other, posts.length, 'Another video.', { media: [aVideo('other')] }));
+	return exportOf(posts);
+}
+const VIDEOS = videosExport();
+const videoBookmark = (id) => VIDEOS.bookmarks.find((bookmark) => bookmark.id === id);
+
+// 100 posts of one GIF each (a whole first batch), and 60 posts of one video each with a poster of its own, for what is near.
+const GIF_ROWS = 100;
+const VIDEO_ROWS = 60;
+const gifRowsExport = () => exportOf(Array.from({ length: GIF_ROWS }, (_, i) => videoPost(`gm${i}`, i, `GIF post ${i}.`, { media: [aGif(`many-${i}`)] })));
+const videoRowsExport = () => exportOf(Array.from({ length: VIDEO_ROWS }, (_, i) => videoPost(`vr${i}`, i, `Video post ${i}.`, { media: [aVideo(`far-${i}`)] })));
+const posterMark = (i) => `-poster-far-${i}.`;
+
+// Twelve posts of one video each (`vk0`..`vk11`), forty of text, then one more video far below (`vz`): five failures in a row stop
+// the page making media, and a video not yet near is then given up too.
+const STREAK_VIDEOS = 12;
+function videoStreakExport() {
+	return exportOf([
+		...Array.from({ length: STREAK_VIDEOS }, (_, i) => videoPost(`vk${i}`, i, `Streak video ${i}.`, { media: [aVideo(`streak-${i}`)] })),
+		...Array.from({ length: 40 }, (_, i) => videoPost(`vf${i}`, STREAK_VIDEOS + i, `Text only, number ${i}.`)),
+		videoPost('vz', STREAK_VIDEOS + 40, 'A video far below.', { media: [aVideo('far-below')] }),
+	]);
+}
+
+// Gives the page a chosen file's bytes: the fixtures above are built here, not written to disk by fixtures.mjs.
+async function chooseExport(page, exported, count = exported.bookmarks.length) {
+	await page.setInputFiles('#file-input', { name: 'videos.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)) });
+	await waitForRows(page, Math.min(count, BATCH));
+}
+
+// Puts the real play() and pause() back (browser.mjs replaces them with recorders): for a check that needs a real request.
+const useRealPlayback = (page) =>
+	page.evaluate(() => {
+		HTMLMediaElement.prototype.play = window.__playback.real.play;
+		HTMLMediaElement.prototype.pause = window.__playback.real.pause;
+	});
+
+// A row's <video>s, read from the page.
+const readVideos = (page, id) =>
+	page.locator(`${ROWS}[data-id="${id}"]`).evaluate((row) => {
+		const box = (node) => {
+			const rect = node.getBoundingClientRect();
+			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+		};
+		return [...row.querySelectorAll('video')].map((video) => {
+			const cell = video.closest('.media-item');
+			const style = getComputedStyle(video);
+			return {
+				label: video.getAttribute('aria-label'),
+				poster: video.getAttribute('poster'),
+				src: video.getAttribute('src'),
+				controls: video.controls,
+				preload: video.getAttribute('preload'),
+				playsinline: video.hasAttribute('playsinline') && video.playsInline,
+				muted: video.muted,
+				mutedAttribute: video.hasAttribute('muted'),
+				loop: video.loop,
+				referrer: video.referrerPolicy,
+				tabIndex: video.tabIndex,
+				fit: style.objectFit,
+				background: style.backgroundColor,
+				position: style.position,
+				box: box(video),
+				cell: { className: cell.className, box: box(cell), text: cell.textContent, grid: cell.parentElement.className },
+				tag: cell.querySelector('.media-tag')?.textContent ?? null,
+			};
+		});
+	});
+
+// Brings a row near and waits until its videos have what they were waiting for (the page gives them their address when the row
+// comes near the screen).
+async function wake(page, id) {
+	const row = page.locator(`${ROWS}[data-id="${id}"]`);
+	await row.scrollIntoViewIfNeeded();
+	await page.waitForFunction((rowId) => [...document.querySelectorAll(`#list .bookmark[data-id="${rowId}"] video`)].every((video) => video.hasAttribute('src')), id, { timeout: 8000 });
+}
+
+// Waits until `condition()` is true, polling in Node (what the fake server was asked is kept here, not in the page).
+async function until(condition, what, ms = 6000) {
+	const deadline = Date.now() + ms;
+	while (Date.now() < deadline) {
+		if (condition()) return;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+	throw new Error(`timed out waiting for ${what}`);
+}
+
+const videoRequests = (served) => servedUrls(served).filter((url) => url.startsWith('https://video.twimg.com/'));
 
 export function mediaChecks(check) {
 	check(
@@ -277,7 +417,7 @@ export function mediaChecks(check) {
 		cdn.fail = () => 'abort';
 		await loadMedia(page, files);
 		const problems = [];
-		for (const id of [MEDIA_IDS.one, MEDIA_IDS.two, MEDIA_IDS.three, MEDIA_IDS.four, MEDIA_IDS.five, MEDIA_IDS.brokenFour]) {
+		for (const id of [MEDIA_IDS.one, MEDIA_IDS.two, MEDIA_IDS.three, MEDIA_IDS.four, MEDIA_IDS.five, MEDIA_IDS.brokenFour, MEDIA_IDS.mixed]) {
 			await page.locator(`${ROWS}[data-id="${id}"]`).scrollIntoViewIfNeeded();
 			await page.waitForFunction((rowId) => !document.querySelector(`#list .bookmark[data-id="${rowId}"] .media-slot`).checkVisibility(), id, { timeout: 8000 }).catch(() => {});
 			const media = await readMedia(page, id);
@@ -288,8 +428,6 @@ export function mediaChecks(check) {
 			const height = await page.locator(`${ROWS}[data-id="${id}"]`).evaluate((row) => row.getBoundingClientRect().height);
 			if (height < 60) problems.push(`${id}: the card is ${height}px high`);
 		}
-		const mixed = await readMedia(page, MEDIA_IDS.mixed);
-		if (!mixed.slotShown || mixed.cells.length !== 3 || !mixed.cells[0].className.includes('media-placeholder')) problems.push(`the post with a video kept ${JSON.stringify(mixed.cells)}`);
 		const broken = await brokenImages(page);
 		if (broken.length > 0) problems.push(`broken images: ${broken.join(', ')}`);
 		assert(problems.length === 0, problems.join('; '));
@@ -373,16 +511,21 @@ export function mediaChecks(check) {
 		assert(!two.badgesShown && two.slotShown, `the post with two photos shown also shows its badges ${JSON.stringify(two.badges)}`);
 	}, FAKE);
 
-	check('media: a video and a GIF are labelled placeholder tiles in the grid beside a photo, asking for nothing', async ({ page, files, served }) => {
+	check('media: a photo, a video and a GIF fill the same cells as photos: three are one tall and two stacked, four are four equal boxes; the video asks for nothing until it is played', async ({ page, files, served }) => {
 		await loadMedia(page, files);
 		await settle(page, MEDIA_IDS.mixed);
-		const media = await readMedia(page, MEDIA_IDS.mixed);
-		const cells = media.cells.map((cell) => cell.box);
-		assert(media.grid?.className === 'media-grid layout-three' && media.images.length === 1 && media.images[0].loaded, `the mixed post: ${JSON.stringify(media.grid)} ${JSON.stringify(media.images)}`);
-		assert(media.cells[1].className.includes('media-placeholder') && media.cells[1].text === 'Video' && media.cells[2].className.includes('media-placeholder') && media.cells[2].text === 'GIF', `the tiles: ${JSON.stringify(media.cells)}`);
-		assert(near(cells[1].height, cells[2].height) && cells[1].height > 50, `the tiles' boxes: ${JSON.stringify(cells)}`);
-		assert(!servedUrls(served).some((url) => url.includes('video.twimg.com') || url.includes('-poster.')), 'a video or its poster was asked for');
-		assert(!media.badgesShown, 'the badges show while the media is shown');
+		await page.waitForFunction((id) => [...document.querySelectorAll(`#list .bookmark[data-id="${id}"] video`)].every((video) => video.hasAttribute('src')), MEDIA_IDS.mixed, { timeout: 8000 });
+		const three = await readMedia(page, MEDIA_IDS.mixed);
+		const cells = three.cells.map((cell) => cell.box);
+		const videos = await readVideos(page, MEDIA_IDS.mixed);
+		assert(three.grid?.className === 'media-grid layout-three' && three.images.length === 1 && three.images[0].loaded && videos.length === 2, `the mixed post: ${JSON.stringify(three.grid)}, ${three.images.length} photos, ${videos.length} videos`);
+		const [left, top, bottom] = cells;
+		assert(near(left.height, 2 * top.height + 2, 3) && near(top.height, bottom.height) && near(top.left, bottom.left) && top.left > left.left + left.width - 1 && top.height > 50, `three: boxes ${JSON.stringify(cells)}`);
+		assert(near(three.grid.box.width / three.grid.box.height, 16 / 9, 0.03), `the frame is ${three.grid.box.width}x${three.grid.box.height}, not 16:9`);
+		for (const [i, video] of videos.entries()) assert(near(video.box.width, cells[i + 1].width) && near(video.box.height, cells[i + 1].height) && video.position === 'absolute' && video.fit === 'cover', `video ${i} is ${JSON.stringify(video.box)} in ${JSON.stringify(cells[i + 1])}, ${video.position}, ${video.fit}`);
+		assert(videos[0].label === 'Video' && videos[1].label === 'GIF' && videos[1].tag === 'GIF' && videos[0].tag === null, `the labels: ${JSON.stringify(videos.map((video) => [video.label, video.tag]))}`);
+		assert(!three.badgesShown, 'the badges show while the media is shown');
+		assert(videoRequests(served).length === 0, `video.twimg.com was asked for: ${videoRequests(served).join(', ')}`);
 	}, FAKE);
 
 	check('media: the minimal bookmark (no author, avatar or media) renders with no error, no picture and no media area', async ({ page, files }) => {
@@ -469,5 +612,460 @@ export function mediaChecks(check) {
 		note(`first rows ${ms(times.rows)}, rows painted ${ms(times.painted)}; ${made} photo elements in the first ${BATCH} rows, ${photos.length} asked for`);
 		assert(times.painted < 5000, `the first rows were painted ${Math.round(times.painted)} ms after the file was chosen`);
 		assert(made > 0 && photos.length > 0 && photos.length < made, `${photos.length} of ${made} photos in the first batch were asked for: the ones far below the screen should wait`);
+	}, FAKE);
+
+	// ---- video and GIF ----------------------------------------------------------------------------------------------
+
+	check('media: a video is a <video> with its poster, controls, preload="none", playsinline, no referrer and the label "Video"', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await wake(page, V.single);
+		const videos = await readVideos(page, V.single);
+		assert(videos.length === 1, `${videos.length} <video> elements in the post with one video`);
+		const [video] = videos;
+		assert(video.poster === POSTER_SINGLE, `the poster is ${video.poster}, expected ${POSTER_SINGLE}`);
+		assert(video.src === clipUrl('single'), `the source is ${video.src}`);
+		assert(video.controls && video.preload === 'none' && video.playsinline && video.referrer === 'no-referrer' && video.label === 'Video', `the video: ${JSON.stringify(video)}`);
+		assert(!video.muted && !video.loop && video.tag === null, `a video is muted, looping or tagged: ${JSON.stringify(video)}`);
+		assert(video.cell.grid === 'media-grid layout-one' && video.cell.className.includes('media-item'), `its cell is ${JSON.stringify(video.cell)}`);
+	}, FAKE);
+
+	check('media: a video asks video.twimg.com for nothing until it is played, then asks for it; no request for it or its poster carries a referrer', async ({ page, served }) => {
+		const requests = [];
+		page.on('request', (request) => requests.push({ url: request.url(), referer: request.headers().referer ?? null }));
+		await chooseExport(page, VIDEOS);
+		await wake(page, V.single);
+		await until(() => servedUrls(served).includes(POSTER_SINGLE), 'the poster to be asked for');
+		await page.waitForTimeout(500);
+		assert(videoRequests(served).length === 0, `video.twimg.com was asked for before any play: ${videoRequests(served).join(', ')}`);
+		await useRealPlayback(page);
+		await page.evaluate((id) => document.querySelector(`#list .bookmark[data-id="${id}"] video`).play().catch(() => {}), V.single);
+		await until(() => videoRequests(served).length > 0, 'the video to be asked for once played');
+		assert(videoRequests(served).every((url) => url === clipUrl('single')), `after the play: ${videoRequests(served).join(', ')}`);
+		const leaked = requests.filter((request) => request.url.includes('twimg.com') && request.referer !== null);
+		assert(leaked.length === 0, `requests carried a referrer: ${JSON.stringify(leaked)}`);
+		assert(requests.some((request) => request.url === POSTER_SINGLE) && requests.some((request) => request.url === clipUrl('single')), 'the poster and the video were not both seen');
+		// The control: a request that asks to carry the page's address does, so the lines above can fail.
+		await page.evaluate(() => {
+			const image = new Image();
+			image.referrerPolicy = 'unsafe-url';
+			image.src = 'https://pbs.twimg.com/media/w10h10-control.png';
+		});
+		await until(() => requests.some((request) => request.url.endsWith('control.png')), 'the control request');
+		assert(requests.find((request) => request.url.endsWith('control.png')).referer !== null, 'the control request carried no referrer, so this check cannot see one');
+	}, FAKE);
+
+	check('media: a video with no poster, or whose poster cannot load, is a neutral 16:9 frame in the theme\'s colours with its controls, not a broken box', async ({ page, cdn }) => {
+		cdn.fail = (url) => (url.includes('poster-single') ? 'abort' : false);
+		await chooseExport(page, VIDEOS);
+		await wake(page, V.none);
+		await wake(page, V.single);
+		await page.waitForTimeout(400);
+		const none = (await readVideos(page, V.none))[0];
+		const refusedPoster = (await readVideos(page, V.single))[0];
+		for (const [what, video] of [['no poster', none], ['a poster that cannot load', refusedPoster]]) {
+			assert(video.poster === (what === 'no poster' ? null : POSTER_SINGLE), `${what}: poster attribute ${video.poster}`);
+			assert(video.controls && video.cell.className === (what === 'no poster' ? 'media-item media-video' : 'media-item media-video has-poster'), `${what}: ${JSON.stringify(video.cell)}, controls ${video.controls}`);
+			assert(near(video.box.width / video.box.height, 16 / 9, 0.03) && video.box.height > 100, `${what}: the frame is ${video.box.width}x${video.box.height}, not 16:9`);
+		}
+		const unavailable = await page.locator(`${ROWS}[data-id="${V.single}"] .media-placeholder`).count();
+		assert(unavailable === 0, 'a poster that cannot load made the video a placeholder tile');
+		for (const theme of ['light', 'dim', 'lights-out']) {
+			await page.selectOption('#theme', theme);
+			const colours = await page.evaluate((id) => {
+				const video = document.querySelector(`#list .bookmark[data-id="${id}"] video`);
+				const probe = document.createElement('div');
+				probe.style.background = 'color-mix(in srgb, var(--ink) 7%, var(--paper))';
+				video.parentElement.append(probe);
+				const wanted = getComputedStyle(probe).backgroundColor;
+				probe.remove();
+				return [getComputedStyle(video).backgroundColor, wanted];
+			}, V.none);
+			assert(colours[0] === colours[1], `${theme}: the frame is ${colours[0]}, expected the theme's neutral ${colours[1]}`);
+		}
+	}, FAKE);
+
+	check('media: a single video has the shape of its poster up to 510px high, letterboxed on a dark frame (contain); in a grid it fills its cell (cover)', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await wake(page, V.single);
+		await page.waitForFunction((id) => {
+			const box = document.querySelector(`#list .bookmark[data-id="${id}"] video`).getBoundingClientRect();
+			return Math.abs(box.width / box.height - 4 / 3) < 0.03;
+		}, V.single, { timeout: 8000 });
+		const single = (await readVideos(page, V.single))[0];
+		const column = await page.locator(`${ROWS}[data-id="${V.single}"] .card-main`).evaluate((main) => main.getBoundingClientRect().width);
+		assert(near(single.box.width, column - 2) && single.fit === 'contain', `the 800x600 video is ${single.box.width}x${single.box.height} in a ${column}px column (less the frame's 2px border), fit ${single.fit}`);
+		const channels = single.background.match(/\d+/g).map(Number);
+		assert(channels.slice(0, 3).every((channel) => channel < 64), `the frame behind the video is ${single.background}, not dark`);
+		await wake(page, V.tall);
+		await page.waitForFunction((id) => document.querySelector(`#list .bookmark[data-id="${id}"] video`).getBoundingClientRect().height > 450, V.tall, { timeout: 8000 });
+		const tall = await readMedia(page, V.tall);
+		const tallVideo = (await readVideos(page, V.tall))[0];
+		assert(tall.grid.box.height <= 510.5 && tall.grid.box.height >= 500, `the 600x1200 video's frame is ${tall.grid.box.height}px high, expected 510px with its border`);
+		assert(tall.grid.radius === '16px' && tall.grid.border === '1px' && tallVideo.fit === 'contain' && near(tallVideo.box.width, column - 2), `the tall video: radius ${tall.grid.radius}, border ${tall.grid.border}, fit ${tallVideo.fit}, ${tallVideo.box.width}px wide`);
+		await wake(page, V.two);
+		const two = await readMedia(page, V.two);
+		const twoVideo = (await readVideos(page, V.two))[0];
+		const cells = two.cells.map((cell) => cell.box);
+		assert(two.grid.className === 'media-grid layout-two' && near(cells[0].width, cells[1].width) && near(cells[0].height, cells[1].height), `the photo and the video are in boxes ${JSON.stringify(cells)}`);
+		assert(near(twoVideo.box.width, cells[1].width) && near(twoVideo.box.height, cells[1].height) && twoVideo.fit === 'cover' && twoVideo.position === 'absolute', `the video in the grid is ${JSON.stringify(twoVideo.box)} in a cell of ${JSON.stringify(cells[1])}, fit ${twoVideo.fit}`);
+	}, FAKE);
+
+	check('media: posters of videos far below the screen are not asked for until the list is scrolled near them', async ({ page, served }) => {
+		await chooseExport(page, videoRowsExport());
+		await page.waitForTimeout(800);
+		const asked = () => servedUrls(served).filter((url) => url.includes('/ext_tw_video_thumb/'));
+		const rowOf = (url) => Number(/-poster-far-(\d+)\./.exec(url)[1]);
+		const first = asked().map(rowOf);
+		assert(first.includes(0), `the first row's poster was not asked for: ${JSON.stringify(first)}`);
+		assert(Math.max(...first) < 20, `posters as far down as row ${Math.max(...first)} were asked for before any scrolling (${first.length} asked)`);
+		const far = VIDEO_ROWS - 5;
+		await wake(page, `vr${far}`);
+		await until(() => asked().some((url) => url.includes(posterMark(far))), `row ${far}'s poster to be asked for after scrolling to it`);
+		const skipped = [...Array(VIDEO_ROWS).keys()].filter((i) => !asked().some((url) => url.includes(posterMark(i))));
+		assert(skipped.length > 10, `scrolling straight to row ${far} asked for ${VIDEO_ROWS - skipped.length} of ${VIDEO_ROWS} posters`);
+		assert(videoRequests(served).length === 0, 'a video was asked for though none was played');
+	}, FAKE);
+
+	check('media: a GIF is a muted, looping, inline <video> without controls, labelled "GIF", with a visible "GIF" tag (4.5:1 in every theme), and takes no keyboard focus', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await installMeasure(page);
+		await wake(page, V.gif);
+		const [gif] = await readVideos(page, V.gif);
+		assert(gif.muted && gif.mutedAttribute && gif.loop && gif.playsinline && gif.preload === 'none' && !gif.controls && gif.referrer === 'no-referrer' && gif.label === 'GIF', `the GIF: ${JSON.stringify(gif)}`);
+		assert(gif.poster === null && gif.src === gifUrl('single') && gif.tabIndex === -1, `the GIF's poster ${gif.poster}, source ${gif.src}, tab index ${gif.tabIndex}`);
+		assert(gif.tag === 'GIF', `the tag reads ${JSON.stringify(gif.tag)}`);
+		for (const theme of ['light', 'dim', 'lights-out']) {
+			await page.selectOption('#theme', theme);
+			const tag = await page.locator(`${ROWS}[data-id="${V.gif}"] .media-tag`).evaluate((node) => {
+				const box = node.getBoundingClientRect();
+				const cell = node.parentElement.getBoundingClientRect();
+				return { shown: node.checkVisibility(), contrast: window.__measure.textContrast(node).ratio, inside: box.left >= cell.left && box.right <= cell.right && box.top >= cell.top && box.bottom <= cell.bottom };
+			});
+			assert(tag.shown && tag.inside && tag.contrast >= 4.5, `${theme}: the GIF tag is ${JSON.stringify(tag)}`);
+		}
+	}, FAKE);
+
+	check('media: a GIF plays only while at least half of it is on screen (play when it scrolls in, pause when it scrolls out); of 100 GIF rows only the visible ones play', async ({ page }) => {
+		await chooseExport(page, gifRowsExport());
+		const read = () =>
+			page.evaluate(() => {
+				const net = new Map();
+				for (const video of window.__playback.plays) net.set(video, (net.get(video) ?? 0) + 1);
+				for (const video of window.__playback.pauses) net.set(video, (net.get(video) ?? 0) - 1);
+				const idOf = (video) => video.closest('.bookmark').dataset.id;
+				const seen = (video) => {
+					const box = video.getBoundingClientRect();
+					return (Math.min(box.bottom, innerHeight) - Math.max(box.top, 0)) / box.height;
+				};
+				const videos = [...document.querySelectorAll('#list video')];
+				return {
+					playing: [...net].filter(([, n]) => n > 0).map(([video]) => ({ id: idOf(video), seen: seen(video) })),
+					hidden: videos.filter((video) => seen(video) >= 0.55).filter((video) => !(net.get(video) > 0)).map(idOf),
+					total: videos.length,
+					plays: window.__playback.plays.length,
+				};
+			});
+		await page.waitForFunction(() => window.__playback.plays.length > 0, null, { timeout: 8000 });
+		const problems = [];
+		const seenPlaying = new Set();
+		for (const offset of [0, 250, 700, 1500, 4000, 9000, 20000, 33000]) {
+			await page.evaluate((top) => window.scrollTo(0, top), offset);
+			await page.waitForTimeout(350);
+			const now = await read();
+			for (const gif of now.playing) seenPlaying.add(gif.id);
+			const tooLittle = now.playing.filter((gif) => gif.seen < 0.45).map((gif) => `${gif.id} (${gif.seen.toFixed(2)})`);
+			if (tooLittle.length > 0) problems.push(`at ${offset}px: playing with less than half on screen: ${tooLittle.join(', ')}`);
+			if (now.hidden.length > 0) problems.push(`at ${offset}px: more than half on screen and not playing: ${now.hidden.join(', ')}`);
+			if (now.playing.length > 4) problems.push(`at ${offset}px: ${now.playing.length} GIFs playing`);
+		}
+		assert(problems.length === 0, problems.join('; '));
+		assert(seenPlaying.size >= 5, `only ${seenPlaying.size} different GIFs played while scrolling through the list`);
+		const end = await read();
+		assert(end.total === GIF_ROWS && !end.playing.some((gif) => gif.id === 'gm0'), `the first GIF is still playing after scrolling away (${JSON.stringify(end.playing)})`);
+	}, FAKE);
+
+	check('media: a GIF is given its address when its row comes near the screen, not when the row is made, and a first batch of 100 GIF rows shows within 5 seconds', async ({ page, note }) => {
+		await installProbe(page);
+		await armLoadTimer(page, `${number(GIF_ROWS)} of ${number(GIF_ROWS)} bookmarks`);
+		await chooseExport(page, gifRowsExport());
+		const times = await loadTimes(page);
+		await page.waitForTimeout(400);
+		const sources = () => page.evaluate(() => [...document.querySelectorAll('#list video')].map((video) => video.hasAttribute('src')));
+		const before = await sources();
+		const given = before.filter(Boolean).length;
+		note(`first rows ${ms(times.rows)}, painted ${ms(times.painted)}; ${given} of ${before.length} GIFs had an address before any scrolling`);
+		assert(times.painted < 5000, `the first rows were painted ${Math.round(times.painted)} ms after the file was chosen`);
+		assert(before.length === GIF_ROWS && before[0] && given > 0 && given < 25 && !before[GIF_ROWS - 1], `${given} of ${before.length} GIFs had an address before scrolling (the first: ${before[0]}, the last: ${before[GIF_ROWS - 1]})`);
+		await wake(page, `gm${GIF_ROWS - 1}`);
+		const after = await sources();
+		assert(after[GIF_ROWS - 1] && after.filter(Boolean).length < 40, `after scrolling to the end ${after.filter(Boolean).length} GIFs have an address, the last one: ${after[GIF_ROWS - 1]}`);
+	}, FAKE);
+
+	check('media: starting a video pauses the one playing, in a post or in a quote, and a GIF playing silently is never paused for it', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		for (const id of [V.single, V.quote, V.other, V.gif]) await wake(page, id);
+		const steps = await page.evaluate(() => {
+			const get = (id) => document.querySelector(`#list .bookmark[data-id="${id}"] video`);
+			const names = new Map([[get('vs'), 'post video'], [get('vq'), 'quote video'], [get('vy'), 'other video'], [get('vg'), 'GIF']]);
+			const log = [];
+			const already = window.__playback.pauses.length; // GIFs scrolled off the screen on the way here were paused by their own rule
+			const play = (label) => {
+				const video = [...names].find(([, name]) => name === label)[0];
+				video.dispatchEvent(new Event('play')); // media events do not bubble: the page listens in the capture phase
+				log.push([label, window.__playback.pauses.slice(already).map((paused) => names.get(paused))]);
+			};
+			play('GIF');
+			play('post video');
+			play('quote video');
+			play('GIF');
+			play('other video');
+			play('post video');
+			return log;
+		});
+		const want = [['GIF', []], ['post video', []], ['quote video', ['post video']], ['GIF', ['post video']], ['other video', ['post video', 'quote video']], ['post video', ['post video', 'quote video', 'other video']]];
+		assert(JSON.stringify(steps) === JSON.stringify(want), `what was paused after each play: ${JSON.stringify(steps)}, expected ${JSON.stringify(want)}`);
+	}, FAKE);
+
+	check('media: a video that fails when played shows "Video unavailable" in its own cell; the post with nothing else shows its badges and "Open on X"', async ({ page, served, refused, cdn }) => {
+		cdn.fail = (url) => (url.includes('failvideo') || url.includes('failtwo') ? 404 : false);
+		await chooseExport(page, VIDEOS);
+		await useRealPlayback(page);
+		const play = (id) => page.evaluate((rowId) => document.querySelector(`#list .bookmark[data-id="${rowId}"] video`).play().catch(() => {}), id);
+		await wake(page, V.failing);
+		await play(V.failing);
+		await page.waitForFunction((id) => !document.querySelector(`#list .bookmark[data-id="${id}"] .media-slot`).checkVisibility(), V.failing, { timeout: 8000 });
+		const alone = await readMedia(page, V.failing);
+		assert(alone.slotKids === 0 && alone.badgesShown && JSON.stringify(alone.badges.map((badge) => badge.text)) === JSON.stringify(expectedBadges(videoBookmark(V.failing))), `the failed video's post shows ${JSON.stringify(alone)}`);
+		assert(alone.open !== null && alone.openShown, `"Open on X" is ${alone.open} (shown ${alone.openShown})`);
+		assert(refused.some((entry) => entry.url === clipUrl('failvideo')), 'the failing video was never asked for');
+		await wake(page, V.failingTwo);
+		await settle(page, V.failingTwo);
+		await play(V.failingTwo);
+		await page.waitForFunction((id) => document.querySelector(`#list .bookmark[data-id="${id}"] .media-placeholder`) !== null, V.failingTwo, { timeout: 8000 });
+		const two = await readMedia(page, V.failingTwo);
+		const cells = two.cells.map((cell) => cell.box);
+		assert(two.grid?.className === 'media-grid layout-two' && near(cells[0].width, cells[1].width) && near(cells[0].height, cells[1].height) && cells[0].height > 50, `the grid of the photo and the failed video: ${JSON.stringify(cells)}`);
+		assert(two.cells[1].className === 'media-item media-placeholder' && two.cells[1].text === 'Video unavailable' && two.images.length === 1 && two.images[0].loaded, `the cells: ${JSON.stringify(two.cells)}`);
+		assert(!two.badgesShown, 'the badges show though the photo is shown');
+		assert((await brokenImages(page)).length === 0, 'a broken image is shown');
+		assert(servedUrls(served).every((url) => !url.includes('failvideo')), 'a failing video was served');
+	}, FAKE);
+
+	check('media: a GIF that cannot load shows "GIF unavailable" in its own cell, and a post with nothing else falls back to the badges', async ({ page, cdn }) => {
+		cdn.fail = (url) => (url.includes('failgif') ? 404 : false);
+		await chooseExport(page, VIDEOS);
+		await useRealPlayback(page); // the GIF now plays for real once it is on screen
+		await wake(page, V.failingGif);
+		await page.waitForFunction((id) => !document.querySelector(`#list .bookmark[data-id="${id}"] .media-slot`).checkVisibility(), V.failingGif, { timeout: 8000 });
+		const alone = await readMedia(page, V.failingGif);
+		assert(alone.slotKids === 0 && alone.badgesShown && JSON.stringify(alone.badges.map((badge) => badge.text)) === JSON.stringify(expectedBadges(videoBookmark(V.failingGif))), `the failed GIF's post shows ${JSON.stringify(alone)}`);
+		await wake(page, V.failingGifTwo);
+		await settle(page, V.failingGifTwo);
+		await page.waitForFunction((id) => document.querySelector(`#list .bookmark[data-id="${id}"] .media-placeholder`) !== null, V.failingGifTwo, { timeout: 8000 });
+		const two = await readMedia(page, V.failingGifTwo);
+		const cells = two.cells.map((cell) => cell.box);
+		assert(two.grid?.className === 'media-grid layout-two' && near(cells[0].width, cells[1].width) && near(cells[0].height, cells[1].height) && cells[0].height > 50, `the grid of the photo and the failed GIF: ${JSON.stringify(cells)}`);
+		assert(two.cells[1].className === 'media-item media-placeholder' && two.cells[1].text === 'GIF unavailable' && two.images.length === 1 && two.images[0].loaded && !two.badgesShown, `the cells: ${JSON.stringify(two.cells)}`);
+		assert((await readVideos(page, V.failingGifTwo)).length === 0, 'the failed GIF is still a <video>');
+	}, FAKE);
+
+	check('media: five video failures in a row stop the page making media, a success before the fifth starts the count again, and a video not yet near is given up too', async ({ page }) => {
+		const streak = videoStreakExport();
+		await chooseExport(page, streak);
+		await page.evaluate(() => {
+			window.__made = 0;
+			new MutationObserver((mutations) => {
+				for (const mutation of mutations) {
+					for (const node of mutation.addedNodes) if (node.nodeType === 1) window.__made += (node.matches('video, img') ? 1 : 0) + node.querySelectorAll('video, img').length;
+				}
+			}).observe(document.getElementById('list'), { childList: true, subtree: true });
+		});
+		const fire = (id, type) => page.locator(`${ROWS}[data-id="${id}"] video`).evaluate((video, name) => video.dispatchEvent(new Event(name)), type);
+		const videosIn = (id) => page.locator(`${ROWS}[data-id="${id}"] video`).count();
+		assert((await page.locator(`${ROWS}[data-id="vz"] video[src]`).count()) === 0 && (await videosIn('vz')) === 1, 'the far video is not waiting for its row to come near');
+		for (const i of [0, 1, 2, 3]) await fire(`vk${i}`, 'error');
+		await fire('vk4', 'loadeddata');
+		for (const i of [5, 6, 7, 8]) await fire(`vk${i}`, 'error');
+		for (const i of [0, 3, 5, 8]) {
+			const media = await readMedia(page, `vk${i}`);
+			assert(!media.slotShown && media.badgesShown && JSON.stringify(media.badges.map((badge) => badge.text)) === '["1 video"]', `vk${i} after its failure: ${JSON.stringify(media)}`);
+		}
+		assert((await videosIn('vk4')) === 1 && (await videosIn('vk10')) === 1 && (await videosIn('vz')) === 1, 'four failures, a success and four more gave up videos that were not failing');
+		await fire('vk9', 'error'); // the fifth in a row since the success
+		for (const id of ['vk10', 'vk11', 'vz']) {
+			const media = await readMedia(page, id);
+			assert((await videosIn(id)) === 0 && !media.slotShown && media.badgesShown && JSON.stringify(media.badges.map((badge) => badge.text)) === '["1 video"]', `${id} after five failures: ${JSON.stringify(media)}`);
+		}
+		assert((await videosIn('vk4')) === 1, 'the video that had loaded was given up with the rest');
+		const before = await page.evaluate(() => window.__made);
+		await page.fill('#search', 'Streak video');
+		await waitForResultLine(page, STREAK_VIDEOS, streak.bookmarks.length);
+		await page.waitForTimeout(300);
+		const after = await page.evaluate(() => ({ made: window.__made, videos: document.querySelectorAll('#list video').length, images: document.querySelectorAll('#list img').length }));
+		assert(after.made === before && after.videos === 0 && after.images === 0, `after five failures a new list made ${after.made - before} media elements (${after.videos} videos in the list)`);
+		const again = await readMedia(page, 'vk0');
+		assert(!again.slotShown && again.badgesShown, `a post drawn after five failures shows ${JSON.stringify(again)}, expected its badge`);
+	}, FAKE);
+
+	check('media: a video in a quoted post is in the quote box in the smaller frame, with the same attributes and the label "Video"', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await wake(page, V.quote);
+		const quote = await page.locator(`${ROWS}[data-id="${V.quote}"]`).evaluate((row) => {
+			const box = row.querySelector('.quote-slot > .quoted');
+			const grid = box.querySelector(':scope > .media-grid');
+			const videos = [...row.querySelectorAll('video')];
+			return {
+				grids: row.querySelectorAll('.media-grid').length,
+				inQuote: grid !== null && videos.length === 1 && grid.contains(videos[0]),
+				radius: grid ? parseFloat(getComputedStyle(grid).borderTopLeftRadius) : null,
+				inside: grid ? grid.getBoundingClientRect().right <= box.getBoundingClientRect().right && grid.getBoundingClientRect().bottom <= box.getBoundingClientRect().bottom : false,
+				postSlot: row.querySelector('.card-main > .media-slot').children.length,
+			};
+		});
+		assert(quote.grids === 1 && quote.inQuote && quote.inside && quote.postSlot === 0, `the quote's media: ${JSON.stringify(quote)}`);
+		assert(quote.radius > 0 && quote.radius <= 12, `the quote's frame has radius ${quote.radius}px`);
+		const [video] = await readVideos(page, V.quote);
+		assert(video.poster === POSTER_QUOTED && video.src === clipUrl('quoted') && video.controls && video.preload === 'none' && video.playsinline && video.referrer === 'no-referrer' && video.label === 'Video', `the quoted video: ${JSON.stringify(video)}`);
+	}, FAKE);
+
+	check('media: a video, a GIF and two photos make four equal boxes, and a photo with a video two equal halves', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		for (const id of [V.four, V.two]) await wake(page, id);
+		for (const id of [V.four, V.two]) await settle(page, id);
+		const four = await readMedia(page, V.four);
+		const boxes = four.cells.map((cell) => cell.box);
+		const square = near(boxes[0].top, boxes[1].top) && near(boxes[2].top, boxes[3].top) && near(boxes[0].left, boxes[2].left) && near(boxes[1].left, boxes[3].left) && boxes[2].top > boxes[0].top;
+		assert(four.grid.className === 'media-grid layout-four' && boxes.every((box) => near(box.width, boxes[0].width) && near(box.height, boxes[0].height) && box.height > 50) && square, `four: ${JSON.stringify(boxes)}`);
+		const videos = await readVideos(page, V.four);
+		assert(videos.length === 2 && videos[0].poster === posterUrl('four') && videos[0].tag === null && videos[1].tag === 'GIF' && videos.every((video, i) => near(video.box.width, boxes[i].width) && near(video.box.height, boxes[i].height)), `the 4-up's videos: ${JSON.stringify(videos.map((video) => [video.label, video.tag, video.box]))}`);
+		assert(four.images.length === 2 && four.images.every((image) => image.loaded) && !four.badgesShown, 'the two photos in the 4-up did not load or the badges show');
+	}, FAKE);
+
+	check('media: a video or GIF on another host, http: or javascript: makes no element and no request, and a hostile poster alone leaves the video without one', async ({ page, served, refused, blocked }) => {
+		await chooseExport(page, VIDEOS);
+		for (const id of [V.hostile, V.badPoster, V.badPosterHttp]) await page.locator(`${ROWS}[data-id="${id}"]`).scrollIntoViewIfNeeded();
+		await wake(page, V.badPoster);
+		await wake(page, V.badPosterHttp);
+		await page.waitForTimeout(400);
+		const asked = [...servedUrls(served), ...refused.map((entry) => entry.url), ...blocked.map((entry) => entry.url)];
+		const bad = asked.filter((url) => url.includes('evil') || url.startsWith('http:') || url.includes('hostile') || url.includes('plain'));
+		assert(bad.length === 0, `hostile addresses were asked for: ${bad.join(', ')}`);
+		const hostile = await readMedia(page, V.hostile);
+		assert((await readVideos(page, V.hostile)).length === 0 && !hostile.slotShown && hostile.slotKids === 0 && hostile.badgesShown && JSON.stringify(hostile.badges.map((badge) => badge.text)) === JSON.stringify(expectedBadges(videoBookmark(V.hostile))), `the hostile post shows ${JSON.stringify(hostile)}`);
+		for (const [id, name] of [[V.badPoster, 'badposter'], [V.badPosterHttp, 'badposter2']]) {
+			const videos = await readVideos(page, id);
+			assert(videos.length === 1 && videos[0].poster === null && videos[0].src === clipUrl(name) && videos[0].controls, `${id}: ${JSON.stringify(videos)}`);
+		}
+	}, FAKE);
+
+	check('media: play() rejecting, or returning nothing, makes no unhandled rejection and leaves the GIF a <video> at its first frame', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await page.evaluate(() => {
+			window.__rejections = 0;
+			window.__attempts = 0;
+			window.__mode = 'reject';
+			window.addEventListener('unhandledrejection', () => (window.__rejections += 1));
+			HTMLMediaElement.prototype.play = function () {
+				window.__attempts += 1;
+				return window.__mode === 'reject' ? Promise.reject(new DOMException('the browser does not allow it', 'NotAllowedError')) : undefined;
+			};
+		});
+		await wake(page, V.gif);
+		await page.waitForFunction(() => window.__attempts > 0, null, { timeout: 8000 });
+		await page.evaluate(() => (window.__mode = 'nothing'));
+		await wake(page, V.four);
+		await page.waitForFunction(() => window.__attempts > 1, null, { timeout: 8000 });
+		await page.waitForTimeout(400);
+		const result = await page.evaluate(() => ({ rejections: window.__rejections, attempts: window.__attempts }));
+		assert(result.rejections === 0, `${result.rejections} unhandled rejections`);
+		for (const id of [V.gif, V.four]) {
+			const gifs = (await readVideos(page, id)).filter((video) => video.label === 'GIF');
+			assert(gifs.length === 1 && gifs[0].cell.className.includes('media-gif') && !gifs[0].cell.className.includes('media-placeholder'), `${id}: ${JSON.stringify(gifs)}`);
+		}
+	}, FAKE);
+
+	check('media: Tab reaches a video\'s controls with a visible focus ring that nothing clips, and a GIF is skipped', async ({ page }) => {
+		await chooseExport(page, VIDEOS);
+		await installMeasure(page);
+		await wake(page, V.single);
+		await page.locator(`${ROWS}[data-id="${V.single}"] a.open-link`).focus();
+		await page.keyboard.press('Tab');
+		const focused = await page.evaluate(() => document.activeElement?.tagName);
+		assert(focused === 'VIDEO', `after the card's last link, Tab reached ${focused}, expected the video`);
+		for (const theme of ['light', 'dim', 'lights-out']) {
+			await page.selectOption('#theme', theme);
+			await page.locator(`${ROWS}[data-id="${V.single}"] a.open-link`).focus();
+			await page.keyboard.press('Tab');
+			const ring = await page.evaluate(() => window.__measure.ring());
+			assert(ring.style !== 'none' && ring.width >= 2 && ring.contrast >= 3 && ring.opacity === 1 && ring.clippedBy.length === 0, `${theme}: the video's focus ring is ${JSON.stringify(ring)}`);
+		}
+		await wake(page, V.gif);
+		await page.locator(`${ROWS}[data-id="${V.gif}"] a.open-link`).focus();
+		const reached = [];
+		for (let i = 0; i < 5; i++) {
+			await page.keyboard.press('Tab');
+			reached.push(await page.evaluate(() => (document.activeElement?.tagName === 'VIDEO' ? `video of ${document.activeElement.closest('.bookmark').dataset.id}` : document.activeElement?.tagName)));
+		}
+		assert(!reached.includes(`video of ${V.gif}`) && reached.some((stop) => stop.startsWith('video of')), `Tab from the GIF post's last link reached ${JSON.stringify(reached)}: the GIF must be skipped and the next post's video reached`);
+	}, FAKE);
+
+	check('media: videos and GIFs taken off the page by a new list are not kept under watch, and one taken off by a closed group while playing stops being watched', async ({ page }) => {
+		await page.addInitScript(() => {
+			const Real = window.IntersectionObserver;
+			window.__watchers = [];
+			window.IntersectionObserver = class extends Real {
+				constructor(...args) {
+					super(...args);
+					this.targets = new Set();
+					window.__watchers.push(this);
+				}
+				observe(target) {
+					this.targets.add(target);
+					super.observe(target);
+				}
+				unobserve(target) {
+					this.targets.delete(target);
+					super.unobserve(target);
+				}
+				disconnect() {
+					this.targets.clear();
+					super.disconnect();
+				}
+			};
+		});
+		await page.reload();
+		await chooseExport(page, gifRowsExport());
+		await page.waitForTimeout(500);
+		const watched = () =>
+			page.evaluate(() => {
+				const all = window.__watchers.flatMap((observer) => [...observer.targets]);
+				return { videos: all.filter((node) => node.tagName === 'VIDEO').length, gone: all.filter((node) => !node.isConnected).length };
+			});
+		const first = await watched();
+		assert(first.videos > 0 && first.videos < 25 && first.gone === 0, `with 100 GIF rows shown ${JSON.stringify(first)} are watched`);
+		for (const [word, shown] of [['GIF post 77', 1], ['', GIF_ROWS], ['GIF post 12', 1], ['', GIF_ROWS]]) {
+			await page.fill('#search', word);
+			await waitForResultLine(page, shown, GIF_ROWS);
+			await page.waitForTimeout(250);
+		}
+		const again = await watched();
+		assert(again.gone === 0 && again.videos <= first.videos + 2, `after four new lists ${JSON.stringify(again)} are watched, from ${JSON.stringify(first)}`);
+		// A group closed while a GIF plays: the page stops watching it (the GIF leaves the screen with its row).
+		await page.selectOption('#group-by', 'author');
+		await page.waitForTimeout(400);
+		await page.waitForFunction(() => window.__playback.plays.length > 0, null, { timeout: 8000 });
+		await page.locator('#list h2 > button').click();
+		await page.waitForTimeout(500);
+		const closed = await watched();
+		assert(closed.gone === 0, `${closed.gone} targets that are off the page are still watched after the group was closed`);
+	}, FAKE);
+
+	check('media: the minimal bookmark among videos and GIFs renders with no error, no media and no empty action numbers', async ({ page }) => {
+		await chooseExport(page, VIDEOS); // a page or console error fails the check
+		const minimal = await readMedia(page, V.minimal);
+		assert(!minimal.slotShown && minimal.slotKids === 0 && !minimal.badgesShown && minimal.badges.length === 0, `the minimal bookmark: ${JSON.stringify(minimal)}`);
+		assert((await page.locator(`${ROWS}[data-id="${V.minimal}"] video, ${ROWS}[data-id="${V.minimal}"] img`).count()) === 0, 'the minimal bookmark has media elements');
+		const numbers = await page.locator(`${ROWS}[data-id="${V.minimal}"] .actions .num`).count();
+		assert(numbers === 0, `${numbers} action numbers shown for a bookmark with no counts`);
 	}, FAKE);
 }
