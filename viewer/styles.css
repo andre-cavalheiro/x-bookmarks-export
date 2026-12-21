@@ -788,8 +788,10 @@ mark {
 }
 
 /* Name, check, @handle · date on one line while they fit; "Open on X" at the end of it. Long names wrap rather than being cut,
-   so a highlighted word in them is never hidden. */
-.card-head {
+   so a highlighted word in them is never hidden. The quoted post's header is laid out the same way (one rule, so the two cannot
+   drift apart). */
+.card-head,
+.quoted-head {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
@@ -922,16 +924,11 @@ a.post-date:hover {
 }
 
 /* The avatar hangs in a 24px indent, so a long name or a narrow phone wraps beside it, in the text's column, and the avatar stays
-   on the first line instead of standing alone. */
+   on the first line instead of standing alone. It sits at the top of that line, so the line must stay 20px tall (see the phone
+   rules below for the date link). */
 .quoted-head {
 	position: relative;
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 0 0.25rem;
 	padding-left: 24px;
-	font-size: 0.9375rem;
-	line-height: 1.25rem;
 }
 
 .avatar-sm {
@@ -1079,6 +1076,18 @@ a.post-date:hover {
 	a.author-name,
 	a.post-date {
 		padding-block: 0.75rem;
+	}
+
+	/* The quoted header's date link is 44px tall to tap like the others, but its line stays 20px: the link's margin takes back the
+	   padding, so the avatar at the top of that line stays level with the name whether the date is on the first line or has wrapped
+	   below it. The 12px the link reaches above is the box's own padding; the 12px below is made here. The name and the handle in
+	   that header are plain text, so a link reaching over them takes no click from anything. */
+	.quoted-head {
+		padding-bottom: 0.75rem;
+	}
+
+	.quoted-head a.post-date {
+		margin-block: -0.75rem;
 	}
 
 	.options.scroll {

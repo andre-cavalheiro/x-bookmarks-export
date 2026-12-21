@@ -62,7 +62,7 @@
 		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
 		images: { failures: 0, disabled: false },
 		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
-		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the eight-line clamp"
+		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the clamp (eight lines, four in a quote)"
 	};
 
 	const $ = (id) => document.getElementById(id);
@@ -625,19 +625,22 @@
 		if (handle !== '') head.append(markedSpan('handle', handle));
 
 		const url = L.openOnXUrl([x.post.url, item.url], x.post.id); // an address from the file only if it is on x.com or twitter.com
-		if (x.ts !== null) {
-			const iso = new Date(x.ts).toISOString();
-			const date = el(url === null ? 'span' : 'a', 'post-date', L.formatCardDate(x.ts));
-			if (url !== null) linkTo(date, url);
-			date.title = `${L.formatUtcDate(x.ts)}, ${iso.slice(11, 16)} UTC`; // the full date and time: the short one leaves out the time, and the year in this one
-			head.append(date);
-		}
+		if (x.ts !== null) head.append(renderDate(x.ts, url));
 		if (url !== null) {
 			const open = linkTo(el('a', 'open-link', 'Open on X'), url);
 			open.setAttribute('aria-label', `Open on X: post by ${x.authorName || 'unknown author'}`);
 			head.append(open);
 		}
 		return head;
+	}
+
+	// A post's date as X writes it ("Dec 14", with the year for an earlier one), in UTC. A link to the post when `url` is its address
+	// on X, else plain text. Its title is the full date and time, which the short form leaves out.
+	function renderDate(ts, url) {
+		const date = el(url === null ? 'span' : 'a', 'post-date', L.formatCardDate(ts));
+		if (url !== null) linkTo(date, url);
+		date.title = `${L.formatUtcDate(ts)}, ${new Date(ts).toISOString().slice(11, 16)} UTC`;
+		return date;
 	}
 
 	// The action row with its five icons, made once; each card gets a copy (one cloneNode, not twenty-odd elements made one by one).
@@ -826,13 +829,6 @@
 		if (paragraph !== null && event.target.matches(':focus-visible')) setTextOpen(paragraph.nextElementSibling, true);
 	}
 
-	// The quoted post's time in epoch milliseconds, or null: a date string from 1970 to the year 9999, as BookmarkLogic reads a post's own.
-	const LAST_VALID_MS = 253402300799999;
-	function quotedTime(quoted) {
-		const ms = typeof quoted.createdAt === 'string' ? Date.parse(quoted.createdAt) : NaN;
-		return Number.isFinite(ms) && ms >= 0 && ms <= LAST_VALID_MS ? ms : null;
-	}
-
 	// The quoted post as X draws it, one level deep: a rounded box with a 20px avatar, the author's name and @handle (plain text,
 	// not links), the date (a link to the quoted post only when BookmarkLogic.openOnXUrl gives an address on X for it) and its text,
 	// folded at four lines by the same measuring as the post's own. `text` is the decoded text from BookmarkLogic, as for the post
@@ -850,14 +846,8 @@
 		if (name !== '') head.append(el('span', 'author-name', name));
 		if (handle !== '') head.append(el('span', 'handle', handle));
 		if (name === '' && handle === '') head.append(el('span', 'author-name', 'Quoted post'));
-		const ts = quotedTime(quoted);
-		if (ts !== null) {
-			const url = L.openOnXUrl([quoted.url], quoted.id);
-			const date = el(url === null ? 'span' : 'a', 'post-date', L.formatCardDate(ts));
-			if (url !== null) linkTo(date, url);
-			date.title = `${L.formatUtcDate(ts)}, ${new Date(ts).toISOString().slice(11, 16)} UTC`;
-			head.append(date);
-		}
+		const ts = L.toTimestamp(quoted.createdAt); // the rule the post's own date follows
+		if (ts !== null) head.append(renderDate(ts, L.openOnXUrl([quoted.url], quoted.id)));
 		box.append(head, renderText(text, 'quoted-body'));
 		return box;
 	}

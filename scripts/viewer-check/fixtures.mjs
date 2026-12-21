@@ -183,7 +183,7 @@ function exactExport() {
 // eight and of nine lines (one fits the fold, the other does not). Dates: k1 in the current year (UTC), k4 in 2023.
 // Then the quoted posts and the repost: a quote from a past year (its date a minute before the new year in UTC), one from the
 // current year (a minute after it began), quoted texts of exactly four and of five lines, one that is three lines wide and
-// seven on a phone, a quote of a quote, a hostile quote, a quote with no author and no date, an author with a blank handle (with
+// seven on a phone, a quote whose name, handle and date link all fit on its first line, a quote of a quote, a hostile quote, a quote with no author and no date, an author with a blank handle (with
 // and without a name, in the post and in the quote), a quote of very long words, and a repost of a post that has a quote.
 export const CARD_IDS = {
 	full: '1790000000000000201',
@@ -204,6 +204,7 @@ export const CARD_IDS = {
 	blankNoName: 'k14',
 	quoteLong: 'k15',
 	repost: '1790000000000000207',
+	quoteTiny: 'k16',
 };
 export const CARD_YEAR = new Date().getUTCFullYear();
 export const CARD_HOSTILE_TEXT = '<b>bold</b> <img src=x onerror=alert(1)> data:text/html,<script>alert(1)</script> javascript:alert(1) https://example.com/ok';
@@ -285,6 +286,10 @@ export function cardsExport() {
 			post(CARD_IDS.quoteLong, 16, 'A quote of long words.', plain, {
 				createdAt: '2024-01-02T03:04:05.000Z',
 				quoted: quoted('q11', CARD_QUOTE.longWord, { tweetBy: { userName: 'long_names', fullName: CARD_QUOTE.longName } }),
+			}),
+			post(CARD_IDS.quoteTiny, 18, 'A quote with a short header.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('1790000000000000309', 'Short.', { url: 'https://x.com/q/status/1790000000000000309', tweetBy: { userName: 'q', fullName: 'Q' } }),
 			}),
 			// A repost: the bookmark is Rita's repost of Orla's post, which quotes another.
 			post(CARD_IDS.repost, 17, 'RT @orla_o: Original words &amp; more.', { userName: 'rita_r', fullName: 'Rita Reposter' }, {

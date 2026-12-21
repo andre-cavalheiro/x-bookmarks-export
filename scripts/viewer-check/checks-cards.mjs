@@ -462,6 +462,33 @@ export function cardChecks(check) {
 		assert(unnamed.name.text === 'Unknown author' && unnamed.avatar === '?' && unnamedQuote.name === 'Quoted post' && unnamedQuote.avatar.text === '?', `a blank handle and no name read "${unnamed.name.text}" (avatar "${unnamed.avatar}") and "${unnamedQuote.name}" (avatar "${unnamedQuote.avatar.text}"), expected "Unknown author" and "Quoted post" with "?"`);
 	});
 
+	check('cards: quote: the quote\'s avatar is level with the first line of its name at 1200, 390 and 320px, whether the date link is on that line, has wrapped below it, or the name is long', async ({ page, files }) => {
+		await loadCards(page, files);
+		const level = (id) =>
+			page.locator(`${ROWS}[data-id="${id}"]`).evaluate((row) => {
+				const avatar = row.querySelector('.quoted-head > .avatar').getBoundingClientRect();
+				const name = row.querySelector('.quoted-head > .author-name');
+				const range = document.createRange();
+				range.selectNodeContents(name);
+				const first = range.getClientRects()[0]; // the first line of the name, even when the name runs to several
+				const date = row.querySelector('.quoted-head > .post-date')?.getBoundingClientRect() ?? null;
+				return { avatar: avatar.top + avatar.height / 2, name: first.top + first.height / 2, dateTop: date?.top ?? null, nameTop: name.getBoundingClientRect().top, tall: row.querySelector('.quoted-head').getBoundingClientRect().height };
+			});
+		const problems = [];
+		for (const width of [1200, 390, 320]) {
+			await resize(page, width, 900);
+			for (const id of [CARD_IDS.quote, CARD_IDS.quoteTiny, CARD_IDS.quoteLong, CARD_IDS.quoteBare, CARD_IDS.quoteHostile, CARD_IDS.blankNoName]) {
+				await page.locator(`${ROWS}[data-id="${id}"]`).scrollIntoViewIfNeeded();
+				const found = await level(id);
+				if (Math.abs(found.avatar - found.name) > 2) problems.push(`${width}px, card ${id}: the avatar's centre is ${found.avatar.toFixed(1)}px, the first line of the name's ${found.name.toFixed(1)}px`);
+			}
+		}
+		await resize(page, 390, 900);
+		const tiny = await level(CARD_IDS.quoteTiny);
+		assert(tiny.dateTop !== null && Math.abs(tiny.dateTop - tiny.nameTop) < 30, `the short header's date is at ${tiny.dateTop}px and its name at ${tiny.nameTop}px at 390px: this card should have them on one line, or it does not test the date link on the first line`);
+		assert(problems.length === 0, problems.join('; '));
+	});
+
 	check('cards: repost: a repost shows "Reposted" above the original post, its icon in the avatar column and its words in the text column, and the card is the original author\'s, with the original\'s own quote', async ({ page, files }) => {
 		await loadCards(page, files);
 		const shape = await page.locator(`${ROWS}[data-id="${CARD_IDS.repost}"]`).evaluate((row) => {
@@ -560,24 +587,24 @@ export function cardChecks(check) {
 		for (const [theme, system, want] of themes) {
 			await page.emulateMedia({ colorScheme: system });
 			await page.evaluate((value) => document.documentElement.setAttribute('data-theme', value), theme);
-			const got = await page.evaluate(() => {
+			const got = await page.evaluate(([quoteId, repostId]) => {
 				const m = window.__measure;
 				const inQuote = (id, selector) => document.querySelector(`#list .bookmark[data-id="${id}"] ${selector}`);
 				const color = (node) => getComputedStyle(node).color;
 				const parts = {
-					name: inQuote('1790000000000000205', '.quoted .author-name'),
-					handle: inQuote('1790000000000000205', '.quoted .handle'),
-					date: inQuote('1790000000000000205', '.quoted .post-date'),
-					text: inQuote('1790000000000000205', '.quoted .post-text'),
-					repost: inQuote('1790000000000000207', '.repost-label'),
+					name: inQuote(quoteId, '.quoted .author-name'),
+					handle: inQuote(quoteId, '.quoted .handle'),
+					date: inQuote(quoteId, '.quoted .post-date'),
+					text: inQuote(quoteId, '.quoted .post-text'),
+					repost: inQuote(repostId, '.repost-label'),
 				};
-				const box = inQuote('1790000000000000205', '.quoted');
+				const box = inQuote(quoteId, '.quoted');
 				return {
 					border: getComputedStyle(box).borderTopColor,
 					colors: { name: color(parts.name), handle: color(parts.handle), date: color(parts.date), text: color(parts.text), repost: color(parts.repost) },
 					ratios: Object.fromEntries(Object.entries(parts).map(([key, node]) => [key, Math.round(m.textContrast(node).ratio * 100) / 100])),
 				};
-			});
+			}, [CARD_IDS.quote, CARD_IDS.repost]);
 			if (got.border !== want.line) problems.push(`${theme}: the box's border is ${got.border}, expected ${want.line}`);
 			for (const [key, expected] of [['name', want.ink], ['text', want.ink], ['handle', want.muted], ['date', want.muted], ['repost', want.muted]]) if (got.colors[key] !== expected) problems.push(`${theme}: the ${key} is ${got.colors[key]}, expected ${expected}`);
 			for (const [key, ratio] of Object.entries(got.ratios)) if (ratio < 4.5) problems.push(`${theme}: the ${key} is ${ratio}:1, needs 4.5:1`);

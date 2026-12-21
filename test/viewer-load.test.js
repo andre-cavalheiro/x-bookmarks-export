@@ -253,6 +253,16 @@ test('a missing or invalid createdAt gives null ts and month', () => {
 	}
 });
 
+test('toTimestamp is the one rule for a date (a string from 1970 to the year 9999, else null) and gives an item its ts', () => {
+	assert.equal(logic.toTimestamp('2024-03-05T12:00:00.000Z'), Date.UTC(2024, 2, 5, 12));
+	assert.equal(logic.toTimestamp('1970-01-01T00:00:00.000Z'), 0);
+	assert.equal(logic.toTimestamp('9999-12-31T23:59:59.999Z'), 253402300799999);
+	for (const value of [undefined, null, '', 'yesterday', 12, {}, '1969-12-31T23:59:59.999Z', '+010000-01-01T00:00:00.000Z']) {
+		assert.equal(logic.toTimestamp(value), null, String(value));
+	}
+	assert.equal(loadOne({ createdAt: '2023-11-30T23:59:59.000Z' }).x.ts, logic.toTimestamp('2023-11-30T23:59:59.000Z'));
+});
+
 test('the minimal bookmark loads with safe defaults', () => {
 	const data = load([{ id: '1790000000000000001', fullText: 'bare', tweetBy: { userName: 'Bare' } }]);
 	const { x } = data.items[0];

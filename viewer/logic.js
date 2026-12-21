@@ -42,11 +42,14 @@
 
 	const LAST_VALID_MS = 253402300799999; // 9999-12-31T23:59:59.999Z, so the month is always 'YYYY-MM'
 
+	// Epoch milliseconds for a date string from 1970 to the year 9999, else null. The one rule for the date of a post and of the
+	// post it quotes (the page reads the quote's date with it, so the two never disagree about what is a date).
 	function toTimestamp(value) {
 		if (typeof value !== 'string' || value === '') return null;
 		const ms = new Date(value).getTime();
 		return Number.isFinite(ms) && ms >= 0 && ms <= LAST_VALID_MS ? ms : null;
 	}
+	api.toTimestamp = toTimestamp;
 
 	const X_HOSTS = ['x.com', 'twitter.com'];
 	const isXHost = (host) => X_HOSTS.some((x) => host === x || host.endsWith('.' + x));
