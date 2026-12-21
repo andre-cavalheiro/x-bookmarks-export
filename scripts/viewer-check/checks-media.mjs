@@ -168,7 +168,7 @@ export function mediaChecks(check) {
 		assert(problems.length === 0, problems.join('; '));
 	}, FAKE);
 
-	check('media: more than four photos continue in rows of two equal boxes', async ({ page, files }) => {
+	check('media: more than four photos continue in rows of two equal boxes, an odd last one taking its whole row', async ({ page, files }) => {
 		await loadMedia(page, files);
 		await settle(page, MEDIA_IDS.five);
 		const media = await readMedia(page, MEDIA_IDS.five);
@@ -176,8 +176,11 @@ export function mediaChecks(check) {
 		assert(media.grid.className === 'media-grid layout-rows' && cells.length === 5 && media.images.every((image) => image.loaded), `five photos: ${JSON.stringify(media.grid)} with ${cells.length} cells`);
 		const rows = [...new Set(cells.map((cell) => Math.round(cell.top)))];
 		assert(rows.length === 3, `five photos sit in ${rows.length} rows, expected 3 (two, two, one)`);
-		assert(cells.every((cell) => near(cell.width, cells[0].width) && near(cell.height, cells[0].height)), `the boxes differ: ${JSON.stringify(cells)}`);
+		const pairs = cells.slice(0, 4);
+		assert(pairs.every((cell) => near(cell.width, cells[0].width) && near(cell.height, cells[0].height)), `the boxes differ: ${JSON.stringify(cells)}`);
 		assert(near(cells[0].top, cells[1].top) && near(cells[2].top, cells[3].top) && near(cells[4].left, cells[0].left) && cells[2].top > cells[0].top && cells[4].top > cells[2].top, `not rows of two: ${JSON.stringify(cells)}`);
+		// The odd one out takes its whole row at the same height, so the frame has no empty corner.
+		assert(near(cells[4].height, cells[0].height, 1.5) && near(cells[4].left + cells[4].width, cells[1].left + cells[1].width), `the fifth box is ${JSON.stringify(cells[4])}, expected the whole last row at the others' height`);
 		assert(cells[0].width < media.grid.box.width / 2, `a box is ${cells[0].width}px in a ${media.grid.box.width}px frame, not half`);
 	}, FAKE);
 

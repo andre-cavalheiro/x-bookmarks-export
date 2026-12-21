@@ -976,6 +976,12 @@ a.post-date:hover {
 	aspect-ratio: 16 / 9;
 }
 
+/* An odd last one takes its whole row at the same height (two boxes and the gap between them), so the frame has no empty corner. */
+.layout-rows .media-item:last-child:nth-child(odd) {
+	grid-column: span 2;
+	aspect-ratio: 32 / 9;
+}
+
 /* A photo that could not load, or a video or GIF (shown as a tile for now): a quiet tile with its word on the page colour. */
 .media-placeholder {
 	display: grid;
@@ -991,6 +997,9 @@ a.post-date:hover {
 	font-size: 0.8125rem;
 	font-weight: 600;
 	line-height: 1.25rem;
+	max-width: calc(100% - 0.75rem); /* wraps in a small cell (a grid of four on a phone, a quote) instead of spilling over */
+	text-align: center;
+	overflow-wrap: anywhere;
 }
 
 /* The quoted post's media: the same layouts in a smaller frame. */
