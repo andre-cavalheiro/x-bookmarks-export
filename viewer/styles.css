@@ -735,12 +735,21 @@ mark {
 }
 
 .repost-label {
+	display: grid;
+	grid-template-columns: 40px minmax(0, 1fr); /* the card's own columns: the icon in the avatar column, the words in the text column */
+	column-gap: 12px;
+	align-items: center;
 	margin: 0 0 0.25rem;
-	padding-left: 52px; /* in line with the text, past the avatar column */
 	font-size: 0.8125rem;
 	font-weight: 700;
 	line-height: 1rem;
 	color: var(--muted);
+}
+
+.repost-label .icon {
+	justify-self: end; /* against the text, as on X */
+	width: 1rem;
+	height: 1rem;
 }
 
 .card {
@@ -865,11 +874,12 @@ a.post-date:hover {
 	overflow-wrap: anywhere;
 }
 
+/* Folded at --clamp-lines: eight for a post's text, four inside a quoted post (.quoted sets it). */
 .post-text.clamped {
 	display: -webkit-box;
 	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 8;
-	line-clamp: 8;
+	-webkit-line-clamp: var(--clamp-lines, 8);
+	line-clamp: var(--clamp-lines, 8);
 	overflow: hidden;
 }
 
@@ -900,23 +910,42 @@ a.post-date:hover {
 	display: none;
 }
 
+/* The quoted post, as X draws it: a rounded box on the border colour, a 20px avatar with the name, @handle and date beside it,
+   then the text folded at four lines. Nothing in it clips, so the focus ring of its date link shows. */
 .quoted {
+	--clamp-lines: 4;
 	margin-top: 0.75rem;
-	padding: 0.6rem 0.85rem;
+	padding: 12px;
 	border: 1px solid var(--line);
 	border-radius: 16px;
-	font-size: 0.92rem;
+	min-width: 0;
 }
 
-.quoted-by {
+/* The avatar hangs in a 24px indent, so a long name or a narrow phone wraps beside it, in the text's column, and the avatar stays
+   on the first line instead of standing alone. */
+.quoted-head {
+	position: relative;
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0 0.5rem;
-	margin: 0;
+	align-items: baseline;
+	gap: 0 0.25rem;
+	padding-left: 24px;
+	font-size: 0.9375rem;
+	line-height: 1.25rem;
 }
 
-.quoted .quoted-body {
-	margin-top: 0.25rem;
+.avatar-sm {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 20px;
+	height: 20px;
+	font-size: 9px;
+	letter-spacing: 0;
+}
+
+.quoted-body {
+	margin-top: 0.125rem;
 }
 
 /* The action row: read-only, in the secondary colour, spread across the card as on X. */

@@ -101,7 +101,8 @@
 		const words = name.trim().split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
 		const letters = words.slice(0, 2).map((word) => [...word.replace(/^[^\p{L}\p{N}]+/u, '')][0]);
 		if (letters.length > 0) return letters.join('').toUpperCase();
-		return handle !== '' ? [...handle][0].toUpperCase() : '?';
+		const tag = handle.trim(); // a handle of only spaces is none
+		return tag !== '' ? [...tag][0].toUpperCase() : '?';
 	}
 
 	// A hue from 0 to 359 that is always the same for the same handle.
@@ -579,7 +580,7 @@
 		const x = item.x;
 		const row = el('article', 'bookmark');
 		row.dataset.id = String(item.id);
-		if (x.kinds.includes('repost')) row.append(el('p', 'repost-label', 'Reposted'));
+		if (x.kinds.includes('repost')) row.append(renderRepostLabel());
 		const tweetBy = isObject(x.post.tweetBy) ? x.post.tweetBy : {};
 		const main = el('div', 'card-main');
 		const quote = el('div', 'quote-slot');
@@ -591,6 +592,20 @@
 		return row;
 	}
 
+	// X's line above a repost: the repost icon in the avatar column and "Reposted" in the text column, over the original post.
+	function renderRepostLabel() {
+		const label = el('p', 'repost-label');
+		label.append(ICONS.repost.cloneNode(true), document.createTextNode('Reposted'));
+		return label;
+	}
+
+	// The author's handle as it is shown, "@name", or '' when the file has none: a missing, empty or blank userName (only spaces)
+	// shows no handle at all, never a bare "@". The one rule for the post's header and the quoted post's.
+	function handleText(tweetBy) {
+		const userName = asString(tweetBy.userName).trim();
+		return userName === '' ? '' : `@${userName}`;
+	}
+
 	// Name (a link to the profile on X only when the handle is one X allows), the check for a verified account, @handle, the date
 	// (a link to the post, when the post has an address on X) and "Open on X".
 	function renderHead(item, tweetBy) {
@@ -598,7 +613,7 @@
 		const userName = asString(tweetBy.userName);
 		const head = el('header', 'card-head');
 		const profile = L.profileUrl(userName); // null unless the handle is 1 to 15 letters, digits and underscores
-		if (x.authorName === '') head.append(el('span', 'author-name', 'Unknown author'));
+		if (x.authorName.trim() === '') head.append(el('span', 'author-name', 'Unknown author')); // a name of only spaces is none
 		else if (profile === null) head.append(markedSpan('author-name', x.authorName));
 		else {
 			const name = linkTo(el('a', 'author-name'), profile);
@@ -606,7 +621,8 @@
 			head.append(name);
 		}
 		if (tweetBy.isVerified === true) head.append(VERIFIED.cloneNode(true), el('span', 'visually-hidden', 'Verified account'));
-		if (userName !== '') head.append(markedSpan('handle', `@${userName}`));
+		const handle = handleText(tweetBy);
+		if (handle !== '') head.append(markedSpan('handle', handle));
 
 		const url = L.openOnXUrl([x.post.url, item.url], x.post.id); // an address from the file only if it is on x.com or twitter.com
 		if (x.ts !== null) {
@@ -663,9 +679,10 @@
 	}
 
 	// Initials on a coloured disc; the real picture goes on top if it loads. Pictures from other sites are blocked in
-	// some places (such as inside Claude), so after a few failures in a row no more are tried.
-	function renderAvatar(name, handle, imageUrl) {
-		const avatar = el('span', 'avatar', initials(name, handle));
+	// some places (such as inside Claude), so after a few failures in a row no more are tried. `small` makes the 20px one of the
+	// quoted post (the card's own is 40px); both are made here, so a change to how pictures load applies to both.
+	function renderAvatar(name, handle, imageUrl, small = false) {
+		const avatar = el('span', small ? 'avatar avatar-sm' : 'avatar', initials(name, handle));
 		avatar.setAttribute('aria-hidden', 'true');
 		avatar.style.setProperty('--avatar-hue', String(hueOf(handle)));
 		const src = L.avatarUrl(imageUrl); // null unless the picture is on twimg.com: any other address is never requested
@@ -692,9 +709,10 @@
 		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
 	}
 
-	// The post text, clamped to eight lines (styles.css), with a "Show more" toggle that stays hidden until measureClamps finds the
-	// text really overflows. Every text that has any characters is a candidate: how many lines a text takes depends on the letters,
-	// the width of the column and the size of the text, so no length can say a text fits.
+	// The post text, clamped (styles.css: eight lines, or four inside a quoted post, by the custom property --clamp-lines),
+	// with a "Show more" toggle that stays hidden until measureClamps finds the text really overflows. Every text that has any
+	// characters is a candidate: how many lines a text takes depends on the letters, the width of the column and the size of the
+	// text, so no length can say a text fits. The quoted post's text is made here too, so the same measuring and toggle serve both.
 	function renderText(text, className) {
 		const body = el('div', className);
 		const paragraph = el('p', 'post-text');
@@ -720,8 +738,8 @@
 		setTextOpen(toggle, toggle.getAttribute('aria-expanded') !== 'true');
 	}
 
-	// ---- the eight-line clamp ---------------------------------------------------------------------------------------
-	// Whether a text overflows eight lines is measured at the width it is shown at: when its row first comes near the screen
+	// ---- the clamp (eight lines, four in a quote) -----------------------------------------------------------------
+	// Whether a text overflows its lines is measured at the width it is shown at: when its row first comes near the screen
 	// (rows far off are not laid out, because of content-visibility), and again, for the rows near the screen, when the
 	// list's width changes. A text with a search match hidden by the clamp opens, unless the reader chose with its toggle.
 
@@ -785,7 +803,7 @@
 		});
 	}
 
-	// Whether the text has search matches and every one of them lies below its last line shown (the eighth). A text is opened for
+	// Whether the text has search matches and every one of them lies below its last line shown. A text is opened for
 	// a match only when that is so: while some match is in the lines shown, the reader can see one already.
 	function allMatchesHidden(paragraph) {
 		const marks = paragraph.querySelectorAll('mark');
@@ -808,18 +826,39 @@
 		if (paragraph !== null && event.target.matches(':focus-visible')) setTextOpen(paragraph.nextElementSibling, true);
 	}
 
-	// The quoted post, one level deep: its author and its text (`text` is the decoded text from BookmarkLogic, as for the post
-	// itself). A quote inside it is not expanded.
+	// The quoted post's time in epoch milliseconds, or null: a date string from 1970 to the year 9999, as BookmarkLogic reads a post's own.
+	const LAST_VALID_MS = 253402300799999;
+	function quotedTime(quoted) {
+		const ms = typeof quoted.createdAt === 'string' ? Date.parse(quoted.createdAt) : NaN;
+		return Number.isFinite(ms) && ms >= 0 && ms <= LAST_VALID_MS ? ms : null;
+	}
+
+	// The quoted post as X draws it, one level deep: a rounded box with a 20px avatar, the author's name and @handle (plain text,
+	// not links), the date (a link to the quoted post only when BookmarkLogic.openOnXUrl gives an address on X for it) and its text,
+	// folded at four lines by the same measuring as the post's own. `text` is the decoded text from BookmarkLogic, as for the post
+	// itself. A quote inside the quoted post is not expanded and not read at all.
 	function renderQuoted(quoted, text) {
 		const box = el('div', 'quoted');
+		box.setAttribute('role', 'group');
+		box.setAttribute('aria-label', 'Quoted post');
 		const tweetBy = isObject(quoted.tweetBy) ? quoted.tweetBy : {};
-		const userName = asString(tweetBy.userName);
 		const name = asString(tweetBy.fullName).trim();
-		const by = el('p', 'quoted-by');
-		if (name !== '') by.append(el('span', 'author-name', name));
-		if (userName !== '') by.append(el('span', 'handle', `@${userName}`));
-		if (by.childElementCount === 0) by.append(el('span', 'author-name', 'Quoted post'));
-		box.append(by, renderText(text, 'quoted-body'));
+		const handle = handleText(tweetBy);
+		const head = el('div', 'quoted-head');
+		// No picture yet (a later step loads them for both avatars): the initials, from the same rule as the card's.
+		head.append(renderAvatar(name, asString(tweetBy.userName).trim().toLowerCase(), null, true));
+		if (name !== '') head.append(el('span', 'author-name', name));
+		if (handle !== '') head.append(el('span', 'handle', handle));
+		if (name === '' && handle === '') head.append(el('span', 'author-name', 'Quoted post'));
+		const ts = quotedTime(quoted);
+		if (ts !== null) {
+			const url = L.openOnXUrl([quoted.url], quoted.id);
+			const date = el(url === null ? 'span' : 'a', 'post-date', L.formatCardDate(ts));
+			if (url !== null) linkTo(date, url);
+			date.title = `${L.formatUtcDate(ts)}, ${new Date(ts).toISOString().slice(11, 16)} UTC`;
+			head.append(date);
+		}
+		box.append(head, renderText(text, 'quoted-body'));
 		return box;
 	}
 

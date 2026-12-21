@@ -181,15 +181,54 @@ function exactExport() {
 // missing one, a folder, photos and a link), the minimal bookmark (an id and nothing else), an author whose handle is not one X
 // allows and whose text holds markup and data:/javascript: addresses, an older post by an unverified author, and texts of exactly
 // eight and of nine lines (one fits the fold, the other does not). Dates: k1 in the current year (UTC), k4 in 2023.
-export const CARD_IDS = { full: '1790000000000000201', minimal: 'k2', hostile: '1790000000000000203', older: '1790000000000000204', eight: 'k5', nine: 'k6' };
+// Then the quoted posts and the repost: a quote from a past year (its date a minute before the new year in UTC), one from the
+// current year (a minute after it began), quoted texts of exactly four and of five lines, one that is three lines wide and
+// seven on a phone, a quote of a quote, a hostile quote, a quote with no author and no date, an author with a blank handle (with
+// and without a name, in the post and in the quote), a quote of very long words, and a repost of a post that has a quote.
+export const CARD_IDS = {
+	full: '1790000000000000201',
+	minimal: 'k2',
+	hostile: '1790000000000000203',
+	older: '1790000000000000204',
+	eight: 'k5',
+	nine: 'k6',
+	quote: '1790000000000000205',
+	quoteNow: '1790000000000000206',
+	quoteFour: 'k7',
+	quoteFive: 'k8',
+	quoteWrap: 'k9',
+	quoteDeep: 'k10',
+	quoteHostile: 'k11',
+	quoteBare: 'k12',
+	blank: 'k13',
+	blankNoName: 'k14',
+	quoteLong: 'k15',
+	repost: '1790000000000000207',
+};
 export const CARD_YEAR = new Date().getUTCFullYear();
 export const CARD_HOSTILE_TEXT = '<b>bold</b> <img src=x onerror=alert(1)> data:text/html,<script>alert(1)</script> javascript:alert(1) https://example.com/ok';
 const lines = (count) => Array.from({ length: count }, (_, i) => `Line ${i + 1}`).join('\n');
 export const CARD_FOLDER = { id: '901', name: 'Card folder' };
+// What the quotes of the cards say, as it is in the file (post text arrives HTML-escaped) and as it must read on the page.
+export const CARD_QUOTE = {
+	text: 'Fish &amp; chips &lt;b&gt; at https://example.com/menu?a=1&amp;b=2 today',
+	shown: 'Fish & chips <b> at https://example.com/menu?a=1&b=2 today',
+	link: 'https://example.com/menu?a=1&b=2',
+	url: 'https://x.com/Quinn_Q/status/1790000000000000301',
+	inner: 'INNER-QUOTE-WORDS',
+	innerName: 'Ines Inner',
+	innerHandle: 'ines_inner',
+	wrap: 'This quoted post is one paragraph with no line breaks, so how many lines it takes is only known once it is laid out: about three on a desktop, and seven or more on a phone.',
+	longWord: `https://example.com/${'a'.repeat(300)} ${'W'.repeat(120)}`,
+	longName: 'Supercalifragilisticexpialidocious_Quote_Author_Name_That_Never_Ends',
+};
 export function cardsExport() {
 	const post = (id, position, fullText, tweetBy, more = {}) => ({ id, position, fullText, ...(tweetBy === undefined ? {} : { tweetBy }), ...more });
 	const alice = { userName: 'Alice_B', fullName: 'Alice Archer', isVerified: true };
 	const plain = { userName: 'plain_writer', fullName: 'Plain Writer', isVerified: false };
+	const quinn = { userName: 'Quinn_Q', fullName: 'Quinn Quoted' };
+	// A quoted post: the fields X gives it, the author always Quinn unless said.
+	const quoted = (id, fullText, more = {}) => ({ id, fullText, tweetBy: quinn, createdAt: '2023-12-31T23:30:00.000Z', ...more });
 	return {
 		schemaVersion: 1,
 		complete: true,
@@ -212,6 +251,50 @@ export function cardsExport() {
 			post(CARD_IDS.older, 3, 'An older post.', plain, { createdAt: '2023-12-14T23:30:00.000Z', likeCount: 3400000, bookmarkCount: 12 }),
 			post(CARD_IDS.eight, 4, lines(8), plain, { createdAt: '2024-01-02T03:04:05.000Z' }),
 			post(CARD_IDS.nine, 5, lines(9), plain, { createdAt: '2024-01-02T03:04:05.000Z' }),
+			post(CARD_IDS.quote, 6, 'Quoting a post from a past year.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('1790000000000000301', CARD_QUOTE.text, { url: CARD_QUOTE.url }),
+			}),
+			post(CARD_IDS.quoteNow, 7, 'Quoting a post from this year.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('1790000000000000302', 'A short one.', { createdAt: `${CARD_YEAR}-01-01T00:30:00.000Z` }), // no address of its own: the id gives it
+			}),
+			post(CARD_IDS.quoteFour, 8, 'Four lines quoted.', plain, { createdAt: '2024-01-02T03:04:05.000Z', quoted: quoted('q4', lines(4)) }),
+			post(CARD_IDS.quoteFive, 9, 'Five lines quoted.', plain, { createdAt: '2024-01-02T03:04:05.000Z', quoted: quoted('q5', lines(5)) }),
+			post(CARD_IDS.quoteWrap, 10, 'A quote that wraps.', plain, { createdAt: '2024-01-02T03:04:05.000Z', quoted: quoted('q6', CARD_QUOTE.wrap) }),
+			post(CARD_IDS.quoteDeep, 11, 'A quote of a quote.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('q7', 'Outer quoted words.', {
+					tweetBy: { userName: 'olive_outer', fullName: 'Olive Outer' },
+					quoted: quoted('q8', CARD_QUOTE.inner, { tweetBy: { userName: CARD_QUOTE.innerHandle, fullName: CARD_QUOTE.innerName } }),
+				}),
+			}),
+			post(CARD_IDS.quoteHostile, 12, 'A hostile quote.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: { id: 'not-a-number', url: 'javascript:alert(1)', fullText: CARD_HOSTILE_TEXT, createdAt: '2024-02-03T04:05:06.000Z', tweetBy: { userName: 'x/../evil', fullName: '<b>Evil</b> Quoter' } },
+			}),
+			post(CARD_IDS.quoteBare, 13, 'A quote of nobody.', plain, { createdAt: '2024-01-02T03:04:05.000Z', quoted: { fullText: 'Only words.' } }),
+			post(CARD_IDS.blank, 14, 'A blank handle.', { userName: '   ', fullName: 'Blank Handler' }, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('q9', 'Said by a blank handle.', { tweetBy: { userName: ' \t ', fullName: 'Blank Quoter' } }),
+			}),
+			post(CARD_IDS.blankNoName, 15, 'No name, a blank handle.', { userName: '  ' }, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('q10', 'Said by nobody.', { tweetBy: { userName: '\u00a0 ' } }),
+			}),
+			post(CARD_IDS.quoteLong, 16, 'A quote of long words.', plain, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				quoted: quoted('q11', CARD_QUOTE.longWord, { tweetBy: { userName: 'long_names', fullName: CARD_QUOTE.longName } }),
+			}),
+			// A repost: the bookmark is Rita's repost of Orla's post, which quotes another.
+			post(CARD_IDS.repost, 17, 'RT @orla_o: Original words &amp; more.', { userName: 'rita_r', fullName: 'Rita Reposter' }, {
+				createdAt: '2024-01-02T03:04:05.000Z',
+				retweetedTweet: post('1790000000000000208', 0, 'Original words &amp; more.', { userName: 'orla_o', fullName: 'Orla Original' }, {
+					url: 'https://x.com/orla_o/status/1790000000000000208',
+					createdAt: '2023-07-04T12:00:00.000Z',
+					quoted: quoted('q12', 'Quoted by the original.'),
+				}),
+			}),
 		],
 	};
 }

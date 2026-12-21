@@ -1,8 +1,9 @@
 // Checks for the card each bookmark is drawn as (X's post layout): the centred column, the avatar column, the header (name,
 // check, @handle, date), the links it may make and the ones it must not, the action row's counts, the eight-line fold, folder
-// chips and media badges, a bookmark with nothing in it, hostile text, narrow and printed pages, the keyboard, and the first
-// screen of an embedded page. Every name here contains "cards:", so `node scripts/check-viewer.mjs card` runs exactly these.
-import { CARD_IDS, CARD_FOLDER, CARD_HOSTILE_TEXT, cardsExport } from './fixtures.mjs';
+// chips and media badges, a bookmark with nothing in it, hostile text, narrow and printed pages, the keyboard, the quoted post
+// (its box, four-line fold, one level, text, hostile text, colours) and the repost line, and the first screen of an embedded
+// page. Every name here contains "cards:", so `node scripts/check-viewer.mjs card` runs exactly these.
+import { CARD_IDS, CARD_FOLDER, CARD_HOSTILE_TEXT, CARD_QUOTE, cardsExport } from './fixtures.mjs';
 import { assert, logic } from './expectations.mjs';
 import { ROWS, chooseFile, waitForRows, resize } from './ui.mjs';
 import { installMeasure } from './measure.mjs';
@@ -62,6 +63,60 @@ const readCard = (page, id) =>
 			avatar: card?.querySelector(':scope > .avatar')?.textContent ?? null,
 		};
 	});
+
+// The quoted post of a card, read from the page: its box, the header inside it (avatar, name, handle, date), its text and links.
+const readQuote = (page, id) =>
+	page.locator(`${ROWS}[data-id="${id}"]`).evaluate((row) => {
+		const boxes = [...row.querySelectorAll('.quoted')];
+		const box = boxes[0] ?? null;
+		if (box === null) return { count: 0 };
+		const style = getComputedStyle(box);
+		const head = box.querySelector(':scope > .quoted-head');
+		const avatar = head?.querySelector(':scope > .avatar') ?? null;
+		const avatarBox = avatar?.getBoundingClientRect();
+		const date = head?.querySelector(':scope > .post-date') ?? null;
+		const paragraph = box.querySelector(':scope > .quoted-body > .post-text');
+		const part = (selector) => head?.querySelector(`:scope > ${selector}`)?.textContent ?? null;
+		return {
+			count: boxes.length,
+			nested: box.querySelectorAll('.quoted').length,
+			parent: box.parentElement.className,
+			border: { width: style.borderTopWidth, style: style.borderTopStyle, color: style.borderTopColor, radius: style.borderTopLeftRadius },
+			head: [...(head?.children ?? [])].map((child) => `${child.tagName.toLowerCase()}.${child.getAttribute('class')}`),
+			avatar: avatar ? { width: avatarBox.width, height: avatarBox.height, radius: getComputedStyle(avatar).borderRadius, text: avatar.textContent, hidden: avatar.getAttribute('aria-hidden'), images: avatar.querySelectorAll('img').length } : null,
+			name: part('.author-name'),
+			nameTag: head?.querySelector(':scope > .author-name')?.tagName.toLowerCase() ?? null,
+			handle: part('.handle'),
+			date: date ? { tag: date.tagName.toLowerCase(), text: date.textContent, href: date.getAttribute('href'), title: date.title, target: date.target ?? null, rel: date.rel ?? null } : null,
+			text: paragraph?.textContent ?? null,
+			textKids: [...(paragraph?.children ?? [])].map((child) => `${child.tagName.toLowerCase()} ${child.getAttribute('href')} ${child.getAttribute('target')} ${child.getAttribute('rel')}`),
+			made: box.querySelectorAll('b, i, img:not(.avatar img), script, style, [onerror], [onclick]').length,
+			hrefs: [...box.querySelectorAll('a')].map((link) => link.getAttribute('href')),
+			boxText: box.textContent,
+		};
+	});
+
+// The fold of the quoted text (or of the post's own): lines shown, whether it is clamped, the toggle's words and state.
+const readFold = (page, id, body = '.quoted-body') =>
+	page.locator(`${ROWS}[data-id="${id}"] ${body}`).first().evaluate((node) => {
+		const paragraph = node.querySelector('.post-text');
+		const toggle = node.querySelector('.text-toggle');
+		return {
+			lines: paragraph.clientHeight / parseFloat(getComputedStyle(paragraph).lineHeight),
+			clamp: getComputedStyle(paragraph).webkitLineClamp,
+			clamped: paragraph.classList.contains('clamped'),
+			toggle: toggle.checkVisibility() ? toggle.textContent : null,
+			expanded: toggle.getAttribute('aria-expanded'),
+			measured: paragraph.dataset.clampWidth !== undefined,
+		};
+	});
+
+// Brings the card to the screen and waits until the page has measured the folds of its texts at the width it is shown at.
+async function measuredFold(page, id) {
+	const row = page.locator(`${ROWS}[data-id="${id}"]`);
+	await row.scrollIntoViewIfNeeded();
+	await page.waitForFunction((rowId) => [...document.querySelectorAll(`#list .bookmark[data-id="${rowId}"] .post-text`)].every((paragraph) => paragraph.dataset.clampWidth === String(document.getElementById('list').clientWidth)), id, { timeout: 5000 });
+}
 
 const MAIN_PARTS = ['header.card-head', 'div.post-body', 'div.media-slot', 'div.quote-slot', 'ul.actions', 'div.chips', 'div.badges'];
 
@@ -289,6 +344,245 @@ export function cardChecks(check) {
 				assert(ring.style !== 'none' && ring.width >= 2 && ring.contrast >= 3 && ring.opacity === 1 && ring.clippedBy.length === 0, `at ${width}px the ring of ${part} is ${JSON.stringify(ring)}`);
 			}
 		}
+	});
+
+	// ---- the quoted post ------------------------------------------------------------------------------------------------
+
+	check('cards: quote: a quoted post is a rounded box with a 1px border holding a 20px round avatar, the name, @handle and the date as X writes it (UTC: the year only for an earlier one)', async ({ page, files }) => {
+		await loadCards(page, files);
+		const past = await readQuote(page, CARD_IDS.quote);
+		assert(past.count === 1 && past.parent === 'quote-slot', `the quote is ${JSON.stringify({ count: past.count, parent: past.parent })}, expected one div.quoted in the quote place`);
+		assert(past.border.width === '1px' && past.border.style === 'solid' && parseFloat(past.border.radius) >= 12, `the box's border is ${JSON.stringify(past.border)}, expected 1px solid and rounded`);
+		assert(past.avatar !== null && past.avatar.width === 20 && past.avatar.height === 20 && past.avatar.radius === '50%' && past.avatar.hidden === 'true', `the quote's avatar is ${JSON.stringify(past.avatar)}, expected a round 20x20 one hidden from screen readers`);
+		assert(past.avatar.text === 'QQ' && past.avatar.images === 0, `the quote's avatar shows "${past.avatar.text}" with ${past.avatar.images} pictures, expected the initials "QQ" and no picture yet`);
+		assert(JSON.stringify(past.head.map((part) => part.split('.')[0] + '.' + part.split('.')[1].split(' ')[0])) === JSON.stringify(['span.avatar', 'span.author-name', 'span.handle', 'a.post-date']), `the quote's header is ${JSON.stringify(past.head)}, expected avatar, name, handle, date in that order`);
+		assert(past.name === 'Quinn Quoted' && past.handle === '@Quinn_Q', `the quote's author reads "${past.name}" "${past.handle}"`);
+		const pastTime = Date.parse('2023-12-31T23:30:00.000Z');
+		assert(past.date.text === 'Dec 31, 2023' && past.date.text === logic.formatCardDate(pastTime), `the quote from 2023 shows the date "${past.date.text}", expected "Dec 31, 2023" (UTC, with the year)`);
+		assert(past.date.title === `${logic.formatUtcDate(pastTime)}, 23:30 UTC`, `the quote's full date is "${past.date.title}"`);
+		assert(past.date.tag === 'a' && past.date.href === CARD_QUOTE.url && past.date.target === '_blank' && past.date.rel === 'noopener noreferrer', `the quote's date is ${JSON.stringify(past.date)}, expected a link to its address on x.com`);
+
+		const now = await readQuote(page, CARD_IDS.quoteNow); // a minute after the new year began in UTC: this year, so no year; no address of its own, so the id makes one
+		const nowTime = Date.parse(`${new Date().getUTCFullYear()}-01-01T00:30:00.000Z`);
+		assert(now.date.text === 'Jan 1' && now.date.text === logic.formatCardDate(nowTime), `the quote from this year shows "${now.date.text}", expected "Jan 1"`);
+		assert(now.date.tag === 'a' && now.date.href === 'https://x.com/i/status/1790000000000000302', `the quote with only an id links to ${now.date.href}`);
+
+		const evil = await page.$$eval(`${ROWS}[data-id="${CARD_IDS.quote}"] .quoted a`, (links) => links.filter((link) => link.className.includes('author-name') || link.className.includes('handle')).length);
+		assert(evil === 0 && past.nameTag === 'span', `the quote's author is ${past.nameTag}, expected plain text (no link)`);
+	});
+
+	check('cards: quote: the quoted text folds at four lines with a measured "Show more": four lines show whole, five fold to four, the toggle opens and closes them, and the post\'s own text still folds at eight', async ({ page, files }) => {
+		await loadCards(page, files);
+		for (const id of [CARD_IDS.quoteFour, CARD_IDS.quoteFive]) await measuredFold(page, id);
+		const four = await readFold(page, CARD_IDS.quoteFour);
+		const five = await readFold(page, CARD_IDS.quoteFive);
+		assert(four.toggle === null && !four.clamped && Math.round(four.lines) === 4, `four lines: ${JSON.stringify(four)}, expected all four shown with no toggle`);
+		assert(five.toggle === 'Show more' && five.clamped && Math.round(five.lines) === 4 && five.clamp === '4' && five.expanded === 'false', `five lines: ${JSON.stringify(five)}, expected four shown and "Show more"`);
+		await page.click(`${ROWS}[data-id="${CARD_IDS.quoteFive}"] .quoted .text-toggle`);
+		const open = await readFold(page, CARD_IDS.quoteFive);
+		assert(open.toggle === 'Show less' && !open.clamped && Math.round(open.lines) === 5 && open.expanded === 'true', `after "Show more": ${JSON.stringify(open)}`);
+		await page.click(`${ROWS}[data-id="${CARD_IDS.quoteFive}"] .quoted .text-toggle`);
+		const closed = await readFold(page, CARD_IDS.quoteFive);
+		assert(closed.toggle === 'Show more' && closed.clamped && Math.round(closed.lines) === 4, `after "Show less": ${JSON.stringify(closed)}`);
+		const toggles = await page.locator(`${ROWS}[data-id="${CARD_IDS.quoteFive}"] .text-toggle`).evaluateAll((nodes) => nodes.filter((node) => node.checkVisibility()).map((node) => node.closest('.quoted') ? 'quote' : 'post'));
+		assert(JSON.stringify(toggles) === JSON.stringify(['quote']), `the card shows the toggles ${JSON.stringify(toggles)}, expected only the quote's (the post's own text is one line)`);
+
+		await measuredFold(page, CARD_IDS.nine);
+		const nine = await readFold(page, CARD_IDS.nine, '.post-body');
+		assert(nine.clamp === '8' && Math.round(nine.lines) === 8 && nine.toggle === 'Show more', `the post's own text folds as ${JSON.stringify(nine)}, expected eight lines`);
+	});
+
+	check('cards: quote: whether the quoted text folds is measured at the width it is shown at: three lines on a desktop fit, on a phone they run to more than four and fold', async ({ page, files }) => {
+		await loadCards(page, files);
+		await resize(page, 1200);
+		await measuredFold(page, CARD_IDS.quoteWrap);
+		const wide = await readFold(page, CARD_IDS.quoteWrap);
+		assert(wide.toggle === null && !wide.clamped && wide.lines <= 4, `at 1200px the wrapping quote is ${JSON.stringify(wide)}, expected up to four lines and no toggle`);
+		await resize(page, 320, 800);
+		await page.locator(`${ROWS}[data-id="${CARD_IDS.quoteWrap}"]`).scrollIntoViewIfNeeded();
+		await page.waitForFunction((id) => document.querySelector(`#list .bookmark[data-id="${id}"] .quoted .text-toggle`)?.checkVisibility(), CARD_IDS.quoteWrap, { timeout: 5000 }).catch(() => {});
+		const narrow = await readFold(page, CARD_IDS.quoteWrap);
+		assert(narrow.toggle === 'Show more' && narrow.clamped && Math.round(narrow.lines) === 4, `at 320px the wrapping quote is ${JSON.stringify(narrow)}, expected four lines and "Show more"`);
+		await resize(page, 1200);
+		await page.locator(`${ROWS}[data-id="${CARD_IDS.quoteWrap}"]`).scrollIntoViewIfNeeded();
+		await page.waitForFunction((id) => !document.querySelector(`#list .bookmark[data-id="${id}"] .quoted .text-toggle`)?.checkVisibility(), CARD_IDS.quoteWrap, { timeout: 5000 }).catch(() => {});
+		const again = await readFold(page, CARD_IDS.quoteWrap);
+		assert(again.toggle === null && !again.clamped, `back at 1200px the quote is ${JSON.stringify(again)}, expected no toggle`);
+	});
+
+	check('cards: quote: one level deep: a quote of a quote shows only the outer quote (its author, date and text), nothing of the inner one', async ({ page, files }) => {
+		await loadCards(page, files);
+		const deep = await readQuote(page, CARD_IDS.quoteDeep);
+		assert(deep.count === 1 && deep.nested === 0, `the quote of a quote makes ${deep.count} boxes with ${deep.nested} inside the first, expected one box with none inside`);
+		assert(deep.name === 'Olive Outer' && deep.handle === '@olive_outer' && deep.text === 'Outer quoted words.', `the outer quote reads "${deep.name}" "${deep.handle}" "${deep.text}"`);
+		const row = await page.locator(`${ROWS}[data-id="${CARD_IDS.quoteDeep}"]`).evaluate((node) => node.textContent);
+		for (const inner of [CARD_QUOTE.inner, CARD_QUOTE.innerName, CARD_QUOTE.innerHandle]) assert(!row.includes(inner), `the card shows "${inner}" from the quote inside the quote`);
+	});
+
+	check('cards: quote: the quoted text is decoded and linkified like the post\'s own (&amp; and &lt; read as & and <, an https address is a link that opens in a new tab and tells X nothing)', async ({ page, files }) => {
+		await loadCards(page, files);
+		const quote = await readQuote(page, CARD_IDS.quote);
+		assert(quote.text === CARD_QUOTE.shown, `the quoted text reads "${quote.text}", expected "${CARD_QUOTE.shown}"`);
+		assert(JSON.stringify(quote.textKids) === JSON.stringify([`a ${CARD_QUOTE.link} _blank noopener noreferrer`]), `the quoted text holds ${JSON.stringify(quote.textKids)}, expected one link to ${CARD_QUOTE.link}`);
+		const own = await page.locator(`${ROWS}[data-id="${CARD_IDS.full}"] .post-body a`).evaluate((link) => `a ${link.getAttribute('href')} ${link.getAttribute('target')} ${link.getAttribute('rel')} ${link.className}`);
+		const theirs = await page.locator(`${ROWS}[data-id="${CARD_IDS.quote}"] .quoted .post-text a`).evaluate((link) => `a ${link.getAttribute('href')} ${link.getAttribute('target')} ${link.getAttribute('rel')} ${link.className}`);
+		assert(own.replace(/\S+ /, '').replace(/^\S+ /, '') !== '' && own.split(' ').slice(2).join(' ') === theirs.split(' ').slice(2).join(' '), `the post's link has "${own}" and the quote's "${theirs}": they should open and look alike`);
+		assert(quote.made === 0, `${quote.made} elements were made from the quoted text`);
+	});
+
+	check('cards: quote: hostile text in a quoted post stays text: no element, no javascript: or data: link, an odd handle and an address that is not on X link nowhere', async ({ page, files }) => {
+		await loadCards(page, files);
+		const quote = await readQuote(page, CARD_IDS.quoteHostile);
+		assert(quote.text === CARD_HOSTILE_TEXT, `the hostile quoted text reads "${quote.text}"`);
+		assert(JSON.stringify(quote.textKids) === JSON.stringify(['a https://example.com/ok _blank noopener noreferrer']), `the hostile quoted text holds ${JSON.stringify(quote.textKids)}, expected only the link to https://example.com/ok`);
+		assert(quote.made === 0, `${quote.made} elements were made inside the quote`);
+		assert(quote.hrefs.length === 1 && quote.hrefs[0] === 'https://example.com/ok', `the quote has links ${JSON.stringify(quote.hrefs)}, expected only https://example.com/ok`);
+		assert(quote.name === '<b>Evil</b> Quoter' && quote.nameTag === 'span' && quote.handle === '@x/../evil', `the hostile quote's author reads "${quote.name}" (${quote.nameTag}) "${quote.handle}"`);
+		assert(quote.date.tag === 'span' && quote.date.href === null && quote.date.text === 'Feb 3, 2024', `the date of a quote with no address on X is ${JSON.stringify(quote.date)}, expected plain text`);
+		const bad = await page.$$eval('#list a', (links) => links.map((link) => link.getAttribute('href')).filter((href) => /^\s*(data|javascript):/i.test(href) || href.includes('evil')));
+		assert(bad.length === 0, `links that should not exist: ${bad.join(', ')}`);
+	});
+
+	check('cards: quote: a quote with no author, handle or date shows "Quoted post" and its text; a blank or whitespace-only userName shows no @handle (no bare "@") in the header or in the quote', async ({ page, files }) => {
+		await loadCards(page, files);
+		const bare = await readQuote(page, CARD_IDS.quoteBare);
+		assert(bare.name === 'Quoted post' && bare.handle === null && bare.date === null && bare.avatar.text === '?' && bare.text === 'Only words.', `the quote with nobody in it reads ${JSON.stringify({ name: bare.name, handle: bare.handle, date: bare.date, avatar: bare.avatar.text, text: bare.text })}`);
+		for (const id of [CARD_IDS.blank, CARD_IDS.blankNoName]) {
+			const card = await readCard(page, id);
+			const quote = await readQuote(page, id);
+			assert(card.handle === null && !card.head.some((part) => part.includes('handle')), `card ${id}: the header shows the handle ${JSON.stringify(card.handle)} (${card.head.join(', ')}), expected none`);
+			assert(quote.handle === null && !quote.head.some((part) => part.includes('handle')), `card ${id}: the quote shows the handle ${JSON.stringify(quote.handle)} (${quote.head.join(', ')}), expected none`);
+			const bareAt = await page.locator(`${ROWS}[data-id="${id}"] *`).evaluateAll((nodes) => nodes.filter((node) => /^\s*@\s*$/.test(node.textContent)).map((node) => node.className));
+			assert(bareAt.length === 0, `card ${id}: a bare "@" is shown in ${bareAt.join(', ')}`);
+		}
+		const named = await readCard(page, CARD_IDS.blank);
+		assert(named.name.text === 'Blank Handler' && (await readQuote(page, CARD_IDS.blank)).name === 'Blank Quoter', `a blank handle with a name reads "${named.name.text}" and "${(await readQuote(page, CARD_IDS.blank)).name}"`);
+		const unnamed = await readCard(page, CARD_IDS.blankNoName);
+		const unnamedQuote = await readQuote(page, CARD_IDS.blankNoName);
+		assert(unnamed.name.text === 'Unknown author' && unnamed.avatar === '?' && unnamedQuote.name === 'Quoted post' && unnamedQuote.avatar.text === '?', `a blank handle and no name read "${unnamed.name.text}" (avatar "${unnamed.avatar}") and "${unnamedQuote.name}" (avatar "${unnamedQuote.avatar.text}"), expected "Unknown author" and "Quoted post" with "?"`);
+	});
+
+	check('cards: repost: a repost shows "Reposted" above the original post, its icon in the avatar column and its words in the text column, and the card is the original author\'s, with the original\'s own quote', async ({ page, files }) => {
+		await loadCards(page, files);
+		const shape = await page.locator(`${ROWS}[data-id="${CARD_IDS.repost}"]`).evaluate((row) => {
+			const label = row.querySelector(':scope > .repost-label');
+			const card = row.querySelector(':scope > .card');
+			const icon = label?.querySelector('svg');
+			const textNode = [...(label?.childNodes ?? [])].find((node) => node.nodeType === Node.TEXT_NODE);
+			const range = document.createRange();
+			if (textNode) range.selectNodeContents(textNode);
+			const avatar = card.querySelector(':scope > .avatar').getBoundingClientRect();
+			const main = card.querySelector(':scope > .card-main').getBoundingClientRect();
+			const labelBox = label?.getBoundingClientRect();
+			return {
+				first: row.firstElementChild === label && label?.tagName === 'P',
+				next: label?.nextElementSibling === card,
+				text: label?.textContent ?? null,
+				above: labelBox ? labelBox.bottom <= card.getBoundingClientRect().top + 0.5 : false,
+				textLeft: range.getBoundingClientRect().left,
+				mainLeft: main.left,
+				icon: icon ? { hidden: icon.getAttribute('aria-hidden'), left: icon.getBoundingClientRect().left, right: icon.getBoundingClientRect().right } : null,
+				avatar: { left: avatar.left, right: avatar.right },
+				name: card.querySelector('.card-head .author-name')?.textContent ?? null,
+				handle: card.querySelector('.card-head .handle')?.textContent ?? null,
+				date: card.querySelector('.card-head .post-date')?.textContent ?? null,
+				body: card.querySelector('.post-body .post-text')?.textContent ?? null,
+				quotes: card.querySelectorAll('.quote-slot > .quoted').length,
+				labels: document.querySelectorAll('#list .repost-label').length,
+			};
+		});
+		assert(shape.first && shape.next && shape.text === 'Reposted', `the repost label is ${JSON.stringify({ first: shape.first, next: shape.next, text: shape.text })}, expected the first thing in the article, before the card, reading "Reposted"`);
+		assert(shape.above, 'the "Reposted" line is not above the card');
+		assert(Math.abs(shape.textLeft - shape.mainLeft) <= 1, `the "Reposted" words start ${Math.round(shape.textLeft)}px, the card's text column ${Math.round(shape.mainLeft)}px: they should line up`);
+		assert(shape.icon !== null && shape.icon.hidden === 'true' && shape.icon.left >= shape.avatar.left - 0.5 && shape.icon.right <= shape.avatar.right + 0.5, `the repost icon is ${JSON.stringify(shape.icon)} against the avatar column ${JSON.stringify(shape.avatar)}`);
+		assert(shape.name === 'Orla Original' && shape.handle === '@orla_o' && shape.date === 'Jul 4, 2023' && shape.body === 'Original words & more.', `the card under the label reads ${JSON.stringify([shape.name, shape.handle, shape.date, shape.body])}, expected the original author's post and not Rita's repost`);
+		assert(shape.quotes === 1 && shape.labels === 1, `the original's quote: ${shape.quotes} boxes; ${shape.labels} "Reposted" labels in the list, expected 1 and 1`);
+	});
+
+	check('cards: quote: at 320 and 390px, and printed, a quote box stays inside the card\'s text column, and long words and long names wrap inside it', async ({ page, files }) => {
+		await loadCards(page, files);
+		const ids = [CARD_IDS.quote, CARD_IDS.quoteLong, CARD_IDS.quoteFive, CARD_IDS.quoteDeep];
+		const fit = (label) =>
+			page.evaluate(
+				([what, rows]) => {
+					const problems = [];
+					for (const id of rows) {
+						const row = document.querySelector(`#list .bookmark[data-id="${id}"]`);
+						const main = row.querySelector('.card-main').getBoundingClientRect();
+						const box = row.querySelector('.quoted').getBoundingClientRect();
+						if (box.left < main.left - 0.5 || box.right > main.right + 0.5) problems.push(`${id}: the box is ${Math.round(box.left)}-${Math.round(box.right)}px, the text column ${Math.round(main.left)}-${Math.round(main.right)}px`);
+						for (const wide of window.__measure.pastEdges(row.querySelector('.quoted'))) problems.push(`${id}: ${wide} reaches past the page`);
+						for (const inside of row.querySelectorAll('.quoted *')) {
+							const part = inside.getBoundingClientRect();
+							if (part.width > 0 && (part.right > box.right + 0.5 || part.left < box.left - 0.5) && inside.checkVisibility()) problems.push(`${id}: ${window.__measure.describe(inside)} leaves the box`);
+						}
+					}
+					return { what, problems, page: document.documentElement.scrollWidth, width: innerWidth };
+				},
+				[label, ids],
+			);
+		const results = [];
+		for (const width of [320, 390]) {
+			await resize(page, width, 800);
+			results.push(await fit(`${width}px`));
+		}
+		await page.emulateMedia({ media: 'print' });
+		for (const width of [390, 800]) {
+			await resize(page, width, 800);
+			results.push(await fit(`printed at ${width}px`));
+		}
+		for (const result of results) assert(result.problems.length === 0 && result.page <= result.width, `${result.what}: the page is ${result.page}px wide for ${result.width}px; ${result.problems.slice(0, 5).join('; ')}`);
+	});
+
+	check('cards: quote: Tab reaches the date link inside the quote after "Open on X", with a visible, unclipped focus ring on a desktop and a phone', async ({ page, files }) => {
+		await loadCards(page, files);
+		for (const width of [1200, 390]) {
+			await resize(page, width, 900);
+			const row = `${ROWS}[data-id="${CARD_IDS.quote}"]`;
+			await page.locator(row).scrollIntoViewIfNeeded();
+			await page.evaluate((selector) => document.querySelector(`${selector} a.open-link`).focus(), row);
+			await page.keyboard.press('Tab');
+			const step = await page.evaluate((selector) => ({ on: document.activeElement === document.querySelector(`${selector} .quoted a.post-date`), ring: window.__measure.ring() }), row);
+			assert(step.on, `at ${width}px Tab went to ${step.ring.element}, expected the quote's date link`);
+			const { ring } = step;
+			assert(ring.style !== 'none' && ring.width >= 2 && ring.contrast >= 3 && ring.opacity === 1 && ring.clippedBy.length === 0, `at ${width}px the ring of the quote's date is ${JSON.stringify(ring)}`);
+		}
+	});
+
+	check('cards: quote: the box, its words and the repost line take the theme\'s colours (border, primary and secondary text) and keep 4.5:1 in Light, Dim and Lights Out', async ({ page, files }) => {
+		await loadCards(page, files);
+		const themes = [
+			['light', 'dark', { line: 'rgb(239, 243, 244)', ink: 'rgb(15, 20, 25)', muted: 'rgb(83, 100, 113)' }],
+			['dim', 'light', { line: 'rgb(56, 68, 77)', ink: 'rgb(247, 249, 249)', muted: 'rgb(139, 152, 165)' }],
+			['lights-out', 'light', { line: 'rgb(47, 51, 54)', ink: 'rgb(231, 233, 234)', muted: 'rgb(113, 118, 123)' }],
+		];
+		const problems = [];
+		for (const [theme, system, want] of themes) {
+			await page.emulateMedia({ colorScheme: system });
+			await page.evaluate((value) => document.documentElement.setAttribute('data-theme', value), theme);
+			const got = await page.evaluate(() => {
+				const m = window.__measure;
+				const inQuote = (id, selector) => document.querySelector(`#list .bookmark[data-id="${id}"] ${selector}`);
+				const color = (node) => getComputedStyle(node).color;
+				const parts = {
+					name: inQuote('1790000000000000205', '.quoted .author-name'),
+					handle: inQuote('1790000000000000205', '.quoted .handle'),
+					date: inQuote('1790000000000000205', '.quoted .post-date'),
+					text: inQuote('1790000000000000205', '.quoted .post-text'),
+					repost: inQuote('1790000000000000207', '.repost-label'),
+				};
+				const box = inQuote('1790000000000000205', '.quoted');
+				return {
+					border: getComputedStyle(box).borderTopColor,
+					colors: { name: color(parts.name), handle: color(parts.handle), date: color(parts.date), text: color(parts.text), repost: color(parts.repost) },
+					ratios: Object.fromEntries(Object.entries(parts).map(([key, node]) => [key, Math.round(m.textContrast(node).ratio * 100) / 100])),
+				};
+			});
+			if (got.border !== want.line) problems.push(`${theme}: the box's border is ${got.border}, expected ${want.line}`);
+			for (const [key, expected] of [['name', want.ink], ['text', want.ink], ['handle', want.muted], ['date', want.muted], ['repost', want.muted]]) if (got.colors[key] !== expected) problems.push(`${theme}: the ${key} is ${got.colors[key]}, expected ${expected}`);
+			for (const [key, ratio] of Object.entries(got.ratios)) if (ratio < 4.5) problems.push(`${theme}: the ${key} is ${ratio}:1, needs 4.5:1`);
+		}
+		assert(problems.length === 0, problems.join('; '));
 	});
 
 	check(

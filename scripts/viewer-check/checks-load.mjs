@@ -196,7 +196,7 @@ export function loadChecks(check) {
 		assert(blocked.some((entry) => entry.type === 'image'), 'no avatar image was even tried');
 		const firstBatch = await page.evaluate(() => window.__imgAdded);
 		assert(firstBatch > 5, `expected avatar images in the first batch, got ${firstBatch}`);
-		const initials = await page.locator('#list .avatar').allTextContents(); // textContent: rows off screen are not rendered
+		const initials = await page.locator('#list .bookmark > .card > .avatar').allTextContents(); // one for each card (a quoted post has its own, small one); textContent: rows off screen are not rendered
 		assert(initials.length === 100 && initials.every((value) => /^\S{1,2}$/.test(value)), 'some rows lost their initials');
 		await page.click('#show-more');
 		await waitForRows(page, 200);

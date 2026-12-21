@@ -70,7 +70,7 @@ export function untrustedChecks(check) {
 		const elsewhere = hosts.filter((host) => host !== 'twimg.com' && !host.endsWith('.twimg.com'));
 		assert(elsewhere.length === 0, `the page made requests to ${elsewhere.join(', ')}`);
 		assert(!blocked.some((entry) => entry.url.includes('evil.example')), 'the page requested a picture from evil.example');
-		const initials = await page.locator('#list .avatar').allTextContents();
+		const initials = await page.locator('#list .bookmark > .card > .avatar').allTextContents(); // one for each card (a quoted post has its own, small one)
 		assert(initials.length === UNTRUSTED_COUNT && initials.every((value) => /^\S{1,2}$/.test(value)), 'some rows lost their initials');
 	});
 
