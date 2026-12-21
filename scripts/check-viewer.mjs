@@ -10,7 +10,8 @@
 // The checks themselves are in scripts/viewer-check/checks-*.mjs by topic, each registered here in order.
 // check(name, run, options): by default a check opens viewer/index.html from the static server (via: 'http'); { via: 'file' }
 // opens it over file://; { open: 'name' } opens instead the one-file page that writeFiles made under that name in `files`, over
-// file:// (a page with the viewer and an export inside), and that page may request nothing but itself.
+// file:// (a page with the viewer and an export inside), and that page may request nothing but itself; { fakeCdn: true } (or
+// { fakeCdn: { fail } }) answers X's media hosts with the fake server in browser.mjs, and the check gets `served`, `refused` and `cdn`.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,12 +30,13 @@ import { untrustedChecks } from './viewer-check/checks-untrusted.mjs';
 import { embeddedChecks } from './viewer-check/checks-embedded.mjs';
 import { themeChecks } from './viewer-check/checks-themes.mjs';
 import { cardChecks } from './viewer-check/checks-cards.mjs';
+import { mediaChecks } from './viewer-check/checks-media.mjs';
 
 // ---- check runner -------------------------------------------------------------------------------------------------
 
 const checks = [];
-function check(name, run, { via = 'http', open = null } = {}) {
-	checks.push({ name, run, via, open });
+function check(name, run, { via = 'http', open = null, fakeCdn = false } = {}) {
+	checks.push({ name, run, via, open, fakeCdn });
 }
 
 // ---- checks -------------------------------------------------------------------------------------------------------
@@ -51,6 +53,7 @@ untrustedChecks(check);
 embeddedChecks(check);
 themeChecks(check);
 cardChecks(check);
+mediaChecks(check);
 
 // ---- main ---------------------------------------------------------------------------------------------------------
 
@@ -71,9 +74,9 @@ try {
 	tempDir = mkdtempSync(join(tmpdir(), 'viewer-check-'));
 	browser = await chromium.launch();
 	const files = writeFiles(tempDir);
-	for (const { name, run, via, open } of selected) {
-		const prepared = await preparePage(browser, origin);
-		const { context, page, problems, blocked, ownRequests } = prepared;
+	for (const { name, run, via, open, fakeCdn } of selected) {
+		const prepared = await preparePage(browser, origin, { fakeCdn });
+		const { context, page, problems, blocked, ownRequests, served, refused, cdn } = prepared;
 		let error = null;
 		const openedFile = open === null ? null : pathToFileURL(files[open]).href; // a whole page, not viewer/index.html
 		const notes = []; // what a check measured, printed under its result line
@@ -82,14 +85,14 @@ try {
 			await withTimeout(
 				(async () => {
 					await page.goto(openedFile ?? (via === 'file' ? fileBase + 'index.html' : origin + '/'));
-					await run({ page, files, blocked, ownRequests, origin, problems, note });
+					await run({ page, files, blocked, ownRequests, origin, problems, note, served, refused, cdn });
 				})(),
 				CHECK_TIMEOUT_MS,
 			);
 		} catch (caught) {
 			error = caught;
 		}
-		const found = [...problems, ...networkProblems(blocked, ownRequests, origin, fileBase, openedFile)];
+		const found = [...problems, ...networkProblems(blocked, ownRequests, origin, fileBase, openedFile, Boolean(fakeCdn))];
 		await context.close();
 		if (error || found.length > 0) {
 			failed += 1;

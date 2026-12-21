@@ -304,6 +304,108 @@ export function cardsExport() {
 	};
 }
 
+// ---- media (checks-media.mjs) -------------------------------------------------------------------------------------
+// Posts with 1 to 5 photos, a grid of four with one photo that will not load, a quote with a photo and an avatar, a link and no
+// media, media on hostile addresses, a video and a GIF beside a photo, and the minimal bookmark. The fake media server reads a
+// photo's size from its path ("w1200h675" is 1200 by 675), so every photo here names one. Authors have avatars in X's form
+// ("_normal" before the extension) unless said; the hostile ones are on addresses the page must never ask.
+export const MEDIA_IDS = {
+	one: 'md1',
+	tall: 'md1t',
+	two: 'md2',
+	three: 'md3',
+	four: 'md4',
+	five: 'md5',
+	brokenFour: 'md4x',
+	quote: 'mdq',
+	link: 'mdl',
+	hostile: 'mdh',
+	mixed: 'mdv',
+	minimal: 'mdm',
+	avatarHostile: 'mda',
+};
+export const MEDIA_AVATAR = 'https://pbs.twimg.com/profile_images/1/media_author_normal.jpg';
+export const MEDIA_QUOTE_AVATAR = 'https://pbs.twimg.com/profile_images/2/quoted_author_normal.png';
+export const MEDIA_BROKEN = 'https://pbs.twimg.com/media/w800h450-broken.jpg'; // the checks make the fake server refuse this one
+export const MEDIA_HOSTILE_AVATARS = ['http://pbs.twimg.com/profile_images/3/plain_http_normal.jpg', 'https://twimg.com.evil.example/profile_images/4/lookalike_normal.jpg', 'javascript:alert(1)', 'https://evil.example/profile_images/5/other_normal.jpg'];
+const photo = (name, width = 1200, height = 675) => ({ id: `${name}-id`, type: 'photo', url: `https://pbs.twimg.com/media/w${width}h${height}-${name}.jpg` });
+export function mediaExport() {
+	const author = { userName: 'media_author', fullName: 'Media Author', profileImage: MEDIA_AVATAR };
+	const post = (id, position, fullText, more = {}) => ({ id, position, fullText, tweetBy: author, createdAt: '2024-03-05T10:00:00.000Z', url: `https://x.com/media_author/status/17900000000000${String(position).padStart(5, '0')}`, ...more });
+	const photos = (prefix, count) => Array.from({ length: count }, (_, i) => photo(`${prefix}-${i + 1}`, 1200 - 100 * i, 675 + 50 * i));
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: [
+			post(MEDIA_IDS.one, 0, 'One photo, wide.', { media: [photo('single', 1200, 600)] }),
+			post(MEDIA_IDS.tall, 1, 'One photo, very tall.', { media: [photo('tall', 600, 1800)] }),
+			post(MEDIA_IDS.two, 2, 'Two photos.', { media: photos('two', 2) }),
+			post(MEDIA_IDS.three, 3, 'Three photos.', { media: photos('three', 3) }),
+			post(MEDIA_IDS.four, 4, 'Four photos.', { media: photos('four', 4) }),
+			post(MEDIA_IDS.five, 5, 'Five photos.', { media: photos('five', 5) }),
+			post(MEDIA_IDS.brokenFour, 6, 'Four photos, one of them broken.', { media: [...photos('brk', 3).slice(0, 2), { id: 'broken-id', type: 'photo', url: MEDIA_BROKEN }, photo('brk-4')] }),
+			post(MEDIA_IDS.quote, 7, 'Quoting a post with a photo.', {
+				quoted: { id: '1790000000000099001', fullText: 'The quoted post with its photo.', createdAt: '2024-02-01T10:00:00.000Z', tweetBy: { userName: 'quoted_author', fullName: 'Quoted Author', profileImage: MEDIA_QUOTE_AVATAR }, media: [photo('quoted', 1000, 500)] },
+			}),
+			post(MEDIA_IDS.link, 8, 'A link and no media: https://example.org/read', { entities: { urls: ['https://example.org/read'] } }),
+			post(MEDIA_IDS.hostile, 9, 'Media on hostile addresses.', {
+				media: [
+					{ type: 'photo', url: 'https://evil.example/media/w800h450-evil.jpg' },
+					{ type: 'photo', url: 'http://pbs.twimg.com/media/w800h450-plain.jpg' },
+					{ type: 'video', url: 'https://twimg.com.evil.example/v.mp4', thumbnailUrl: 'https://evil.example/thumb.jpg' },
+				],
+			}),
+			post(MEDIA_IDS.mixed, 10, 'A photo, a video and a GIF.', {
+				media: [photo('mixed'), { id: 'v1', type: 'video', url: 'https://video.twimg.com/ext_tw_video/1/v.mp4', thumbnailUrl: 'https://pbs.twimg.com/media/w1280h720-poster.jpg' }, { id: 'g1', type: 'gif', url: 'https://video.twimg.com/tweet_video/g.mp4' }],
+			}),
+			{ id: MEDIA_IDS.minimal, position: 11 },
+			post(MEDIA_IDS.avatarHostile, 12, 'Authors on hostile picture addresses are in the quote too.', {
+				tweetBy: { userName: 'hostile_one', fullName: 'Hostile One', profileImage: MEDIA_HOSTILE_AVATARS[0] },
+				quoted: { id: '1790000000000099002', fullText: 'Quoted.', tweetBy: { userName: 'hostile_two', fullName: 'Hostile Two', profileImage: MEDIA_HOSTILE_AVATARS[1] } },
+			}),
+			post('mda2', 13, 'A javascript: avatar.', { tweetBy: { userName: 'hostile_three', fullName: 'Hostile Three', profileImage: MEDIA_HOSTILE_AVATARS[2] } }),
+			post('mda3', 14, 'An avatar on another host.', { tweetBy: { userName: 'hostile_four', fullName: 'Hostile Four', profileImage: MEDIA_HOSTILE_AVATARS[3] } }),
+		],
+	};
+}
+
+// A long list of one-photo posts with no avatars, for lazy loading and layout shift: row i's photo has "-lazy-<i>." in its address.
+export const MEDIA_MANY_COUNT = 90;
+export const lazyPhotoMark = (i) => `-lazy-${i}.`;
+function mediaManyExport() {
+	const by = { userName: 'many', fullName: 'Many Photos' };
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: Array.from({ length: MEDIA_MANY_COUNT }, (_, i) => ({
+			id: `mm${i}`,
+			position: i,
+			fullText: `Photo post ${i}.`,
+			tweetBy: by,
+			media: [{ id: `p${i}`, type: 'photo', url: `https://pbs.twimg.com/media/w${i % 2 ? 900 : 1200}h${i % 3 ? 900 : 600}${lazyPhotoMark(i).slice(0, -1)}.jpg` }],
+		})),
+	};
+}
+
+// Posts of one photo each, found one at a time by searching their word: "fail1" to "fail9" are refused by the checks' fake
+// server, "okay1" to "okay3" load. No avatars, so only these photos feed the failure count.
+export const MEDIA_STREAK_WORDS = { fail: Array.from({ length: 9 }, (_, i) => `failword${i + 1}`), okay: Array.from({ length: 3 }, (_, i) => `okayword${i + 1}`) };
+function mediaStreakExport() {
+	const by = { userName: 'streak', fullName: 'Streak Person' };
+	const words = [...MEDIA_STREAK_WORDS.fail, ...MEDIA_STREAK_WORDS.okay];
+	return {
+		schemaVersion: 1,
+		complete: true,
+		exportedAt: '2026-12-20T09:30:00.000Z',
+		folders: [],
+		bookmarks: words.map((word, i) => ({ id: `ms${i}`, position: i, fullText: `Post ${word}`, tweetBy: by, media: [{ id: `s${i}`, type: 'photo', url: `https://pbs.twimg.com/media/w640h360-${word}.jpg` }] })),
+	};
+}
+
 // ---- the scale files ----------------------------------------------------------------------------------------------
 
 export const SCALE_COUNT = 5000;
@@ -452,6 +554,9 @@ export function writeFiles(dir) {
 		clampWide: write('clamp-wide.json', clampWideExport()),
 		exact: write('exact.json', exactExport()),
 		cards: write('cards.json', cardsExport()),
+		media: write('media.json', mediaExport()),
+		mediaMany: write('media-many.json', mediaManyExport()),
+		mediaStreak: write('media-streak.json', mediaStreakExport()),
 		scale: write('scale.json', SCALE),
 		pathological: write('pathological.json', pathologicalExport()),
 		untrusted: write('untrusted.json', untrustedExport()),
