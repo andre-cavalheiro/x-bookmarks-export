@@ -4,14 +4,15 @@
 // <mark> elements holding text), and the only links are https:// addresses that BookmarkLogic.linkify found in a text, the
 // post's address from BookmarkLogic.openOnXUrl (the date and "Open on X"), which only ever points at x.com or twitter.com, and
 // the author's profile from BookmarkLogic.profileUrl (the name), only for a handle X allows. Icons are SVG elements built
-// here, never markup. The only network the page causes is picture loads, and only from the hosts BookmarkLogic.avatarUrl allows.
+// here, never markup. The only network the page causes is picture loads (avatars and photos), and only from the addresses
+// BookmarkLogic allows (avatarUrl, largeAvatarUrl, mediaItems: https on twimg.com).
 (function () {
 	'use strict';
 
 	const L = globalThis.BookmarkLogic;
 	const Store = globalThis.BookmarkStore; // undefined when store.js did not load: then there is nothing to keep a file in
 	const BATCH_SIZE = 100; // rows added to the list at a time
-	const MAX_IMAGE_FAILURES = 5; // after this many avatar failures in a row, stop trying images
+	const MAX_IMAGE_FAILURES = 5; // after this many pictures in a row have failed (avatars and photos together), stop making them
 	const LIST_END_REACH = 600; // the next batch is loaded when the end of the list is within this many pixels of the screen
 	const CLAMP_REACH = '100% 0px 300% 0px'; // rows within a screen above or three below get their clamp measured
 	const RESIZE_DELAY_MS = 150; // how long the list's width must stay put before the clamps are measured again
@@ -60,7 +61,7 @@
 		kept: false, // true only while the file shown is the one stored in this browser
 		keepOp: 0, // counts the changes to what is kept, so a slow save cannot mark a different file or an unticked box as kept
 		stored: false, // whether a file is stored in this browser, as far as we know: for the line on the chooser
-		images: { failures: 0, disabled: false },
+		images: { failures: 0, disabled: false }, // see "pictures": the failure count shared by avatars and photos
 		filtersOpen: false, // on a narrow screen, whether the filter panel is unfolded; closed for each file shown
 		clamps: { observer: null, near: new Set(), width: -1, timer: 0 }, // see "the clamp (eight lines, four in a quote)"
 	};
@@ -585,7 +586,20 @@
 		const main = el('div', 'card-main');
 		const quote = el('div', 'quote-slot');
 		if (isObject(x.post.quoted)) quote.append(renderQuoted(x.post.quoted, x.quotedText));
-		main.append(renderHead(item, tweetBy), renderText(x.text, 'post-body'), el('div', 'media-slot'), quote, renderActions(x.post), renderChips(item), renderBadges(item));
+		const slot = el('div', 'media-slot');
+		const badges = renderBadges(item);
+		// The badges are the fallback: hidden while the post's media are shown, back (and the media area emptied) when none can be.
+		const media = renderMedia(x.post, () => {
+			slot.replaceChildren();
+			badges.hidden = false;
+			row.classList.remove('has-media');
+		});
+		if (media !== null) {
+			slot.append(media);
+			badges.hidden = true;
+			row.classList.add('has-media');
+		}
+		main.append(renderHead(item, tweetBy), renderText(x.text, 'post-body'), slot, quote, renderActions(x.post), renderChips(item), badges);
 		const card = el('div', 'card');
 		card.append(renderAvatar(x.authorName, x.handle, tweetBy.profileImage), main);
 		row.append(card);
@@ -681,35 +695,129 @@
 		return list;
 	}
 
-	// Initials on a coloured disc; the real picture goes on top if it loads. Pictures from other sites are blocked in
-	// some places (such as inside Claude), so after a few failures in a row no more are tried. `small` makes the 20px one of the
-	// quoted post (the card's own is 40px); both are made here, so a change to how pictures load applies to both.
+	// Initials on a coloured disc; the real picture goes on top if it loads: X's 400x400 one first, then the address in the file,
+	// then the initials stay (see "pictures"). `small` makes the 20px one of the quoted post (the card's own is 40px); both are made
+	// here, so a change to how pictures load applies to both.
 	function renderAvatar(name, handle, imageUrl, small = false) {
 		const avatar = el('span', small ? 'avatar avatar-sm' : 'avatar', initials(name, handle));
 		avatar.setAttribute('aria-hidden', 'true');
 		avatar.style.setProperty('--avatar-hue', String(hueOf(handle)));
-		const src = L.avatarUrl(imageUrl); // null unless the picture is on twimg.com: any other address is never requested
-		if (src !== null && !state.images.disabled) {
-			const image = document.createElement('img');
-			image.alt = '';
-			image.decoding = 'async';
-			image.referrerPolicy = 'no-referrer';
-			image.addEventListener('load', onAvatarLoad);
-			image.addEventListener('error', onAvatarError);
-			image.src = src;
+		const original = L.avatarUrl(imageUrl); // null unless the picture is on twimg.com: any other address is never requested
+		if (original !== null && !state.images.disabled) {
+			const image = makeImage();
+			loadInTurn(image, [L.largeAvatarUrl(imageUrl), original], { failed: () => image.remove() });
 			avatar.append(image);
 		}
 		return avatar;
 	}
 
-	function onAvatarLoad() {
-		state.images.failures = 0;
+	// ---- pictures: avatars and photos ---------------------------------------------------------------------------------
+	// Pictures from other sites are blocked in some places (such as inside Claude), so the page counts failures: one for each
+	// picture that has failed at every address it had (an avatar's two, a photo's sized and original ones), never one for each
+	// request. Any picture that loads sets the count back to 0; at MAX_IMAGE_FAILURES in a row the page stops making pictures
+	// (avatars keep their initials, posts show their badges) and gives up the ones still waiting, which would fail the same way.
+	// What each picture is waiting for is kept with it (in closures, and `giveUps` by element), never by a media id from the file.
+
+	const giveUps = new WeakMap(); // <img> still waiting -> what to do if it is given up
+
+	// An <img> as every picture on the page is made: no alt text (the file has none to give), no referrer sent, decoded off the
+	// main thread, and asked for only when it comes near the screen.
+	function makeImage() {
+		const image = document.createElement('img');
+		image.alt = '';
+		image.loading = 'lazy';
+		image.decoding = 'async';
+		image.referrerPolicy = 'no-referrer';
+		return image;
 	}
 
-	function onAvatarError(event) {
-		event.currentTarget.remove();
+	// Loads `image` from the first of `urls`, and from the next one when an address fails (an address that is the same as the one
+	// before is not asked twice). `loaded` runs when it loads; `failed` when every address failed or the page gave up pictures.
+	function loadInTurn(image, urls, { loaded = () => {}, failed }) {
+		const tries = urls.filter((url, i) => url !== null && url !== urls[i - 1]);
+		let next = 0;
+		let settled = false;
+		const giveUp = () => {
+			if (settled) return false;
+			settled = true;
+			giveUps.delete(image);
+			failed();
+			return true;
+		};
+		giveUps.set(image, giveUp);
+		image.addEventListener('load', () =>
+			guarded(() => {
+				if (settled) return;
+				settled = true;
+				giveUps.delete(image);
+				state.images.failures = 0;
+				loaded(image);
+			}),
+		);
+		image.addEventListener('error', () =>
+			guarded(() => {
+				if (settled) return;
+				next += 1;
+				if (next < tries.length && !state.images.disabled) {
+					image.src = tries[next];
+					return;
+				}
+				if (giveUp()) countFailure();
+			}),
+		);
+		image.src = tries[0];
+	}
+
+	function countFailure() {
 		state.images.failures += 1;
-		if (state.images.failures >= MAX_IMAGE_FAILURES) state.images.disabled = true;
+		if (state.images.failures < MAX_IMAGE_FAILURES || state.images.disabled) return;
+		state.images.disabled = true;
+		for (const image of els.list.querySelectorAll('img')) giveUps.get(image)?.();
+	}
+
+	// ---- media: photos (videos and GIFs as tiles for now) -------------------------------------------------------------
+	// A post's media as X lays them out (BookmarkLogic.mediaLayout): one at its own shape, two side by side, three as one tall and
+	// two stacked, four in a square, more in rows of two. Only the items BookmarkLogic.mediaItems allows (https on twimg.com) are
+	// shown. A photo that fails at both its addresses becomes a placeholder in its own cell, so the grid keeps its shape; when every
+	// item has failed, or there is nothing that may be shown, or the page has stopped making pictures, `fallback` runs (the
+	// caller shows the badges instead). Returns the grid, or null when nothing is to be shown.
+
+	const KIND_TILES = { video: 'Video', gif: 'GIF' };
+
+	function renderMedia(post, fallback) {
+		const items = L.mediaItems(post);
+		if (items.length === 0 || state.images.disabled) return null;
+		const grid = el('div', `media-grid layout-${L.mediaLayout(items.length)}`);
+		const size = items.length === 1 ? 'medium' : 'small';
+		let waiting = items.length; // items that may still show something
+		for (const item of items) {
+			const cell = el('div', 'media-item');
+			if (item.kind === 'photo') {
+				const image = makeImage();
+				loadInTurn(image, [L.sizedPhotoUrl(item.url, size), item.url], {
+					// One photo takes its own shape once it is known (until then the frame holds a 16:9 box; CSS caps the height).
+					loaded: () => {
+						if (items.length === 1) cell.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+					},
+					failed: () => {
+						cell.replaceChildren(tileLabel('Photo unavailable'));
+						cell.classList.add('media-placeholder');
+						waiting -= 1;
+						if (waiting === 0) fallback();
+					},
+				});
+				cell.append(image);
+			} else {
+				cell.classList.add('media-placeholder');
+				cell.append(tileLabel(KIND_TILES[item.kind]));
+			}
+			grid.append(cell);
+		}
+		return grid;
+	}
+
+	function tileLabel(text) {
+		return el('span', 'media-label', text);
 	}
 
 	// The post text, clamped (styles.css: eight lines, or four inside a quoted post, by the custom property --clamp-lines),
@@ -841,14 +949,16 @@
 		const name = asString(tweetBy.fullName).trim();
 		const handle = handleText(tweetBy);
 		const head = el('div', 'quoted-head');
-		// No picture yet (a later step loads them for both avatars): the initials, from the same rule as the card's.
-		head.append(renderAvatar(name, asString(tweetBy.userName).trim().toLowerCase(), null, true));
+		head.append(renderAvatar(name, asString(tweetBy.userName).trim().toLowerCase(), tweetBy.profileImage, true));
 		if (name !== '') head.append(el('span', 'author-name', name));
 		if (handle !== '') head.append(el('span', 'handle', handle));
 		if (name === '' && handle === '') head.append(el('span', 'author-name', 'Quoted post'));
 		const ts = L.toTimestamp(quoted.createdAt); // the rule the post's own date follows
 		if (ts !== null) head.append(renderDate(ts, L.openOnXUrl([quoted.url], quoted.id)));
 		box.append(head, renderText(text, 'quoted-body'));
+		// Its media in a smaller frame (CSS). The badges are the post's own, so a quoted post whose media cannot be shown just has none.
+		const media = renderMedia(quoted, () => media.remove());
+		if (media !== null) box.append(media);
 		return box;
 	}
 
@@ -858,8 +968,8 @@
 		['gif', 'GIF', 'GIFs'],
 	];
 
-	// The media of the post in words ("2 photos", "1 video") and the domain of its first link. In a later step these become the
-	// fallback for media that cannot load; for now they are always shown, as before.
+	// The media of the post in words ("2 photos", "1 video") and the domain of its first link: shown when the post's media are
+	// not (none, none allowed, none loaded, or pictures given up; renderRow decides), with the header's "Open on X" beside them.
 	function renderBadges(item) {
 		const x = item.x;
 		const badges = el('div', 'badges');
